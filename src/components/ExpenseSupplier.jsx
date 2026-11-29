@@ -981,7 +981,7 @@ export default function ExpenseSupplier({
             className="btn-primary"
             style={{ padding: '0.45rem 0.9rem', fontSize: '0.82rem' }}
           >
-            <Truck size={14} color="var(--accent-primary)" />
+            <Truck size={14} color="#F8F1DF" aria-hidden="true" />
             <span>Receive Stock & Add Bill</span>
           </button>}
           {activeSubTab === 'suppliers' && <button onClick={() => { setEditingSupplierId(''); setSuppName(''); setSuppContact(''); setSuppPhone(''); setSuppCity(''); setSuppGstin(''); setShowSupplierModal(true); }} className="btn-outline" style={{ fontSize: '0.82rem' }}><Plus size={14} /> Add Supplier</button>}
