@@ -1056,7 +1056,7 @@ export default function ExpenseSupplier({
             return <article key={supplier.id} className="supplier-overview-card">
               <div className="supplier-card-header">
                 <div className="supplier-card-identity"><h4>{supplier.name}</h4><p>{supplier.contactPerson || 'No contact'}{supplier.phone ? ` · ${supplier.phone}` : ''}{supplier.city ? ` · ${supplier.city}` : ''}</p></div>
-                <div className="supplier-card-actions"><button type="button" className="btn-outline" onClick={() => editSupplier(supplier)}>Edit</button><button type="button" className="btn-primary" onClick={() => openInwardForSupplier(supplier.id)}><Plus size={14} /> Add bill</button>{role === 'admin' && <button type="button" className="btn-outline supplier-delete-button" onClick={() => deleteSupplier(supplier)} title={`Delete ${supplier.name}`} aria-label={`Delete supplier ${supplier.name}`}><Trash2 size={15} /></button>}</div>
+                <div className="supplier-card-actions"><button type="button" className="btn-outline" onClick={() => editSupplier(supplier)}>Edit</button><button type="button" className="btn-primary" onClick={() => openInwardForSupplier(supplier.id)}><Plus size={14} /> Add bill</button>{role === 'admin' && <button type="button" className="btn-outline supplier-delete-button" onClick={() => deleteSupplier(supplier)} title={`Delete ${supplier.name}`} aria-label={`Delete supplier ${supplier.name}`} style={{ color: 'var(--status-red)', borderColor: 'rgba(188, 67, 58, 0.45)', padding: '0.4rem' }}><Trash2 size={15} /></button>}</div>
               </div>
               <div className="supplier-metric-grid">
                 <div className="supplier-metric"><span>Bills</span><strong>{billCount}</strong></div>
