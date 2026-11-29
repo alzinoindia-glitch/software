@@ -25,6 +25,9 @@ const groupByBaseline = items => {
 const headerKind = value => {
   const text = String(value || '').toLowerCase().replace(/[^a-z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim();
   if (/\b(qty|quantity|units)\b/.test(text)) return 'quantity';
+  if (/\bimei\s*2\b/.test(text)) return 'imei2';
+  if (/\bimei\s*1\b|\bimeis?\b/.test(text)) return 'imei1';
+  if (/\b(serial|sno|serial no)\b/.test(text)) return 'serial';
   if (/\b(hsn|sac)\b/.test(text)) return 'hsn';
   // A tax component column must never be mistaken for the product line amount.
   // Prefer the invoice's final amount column for stock cost extraction.
@@ -85,6 +88,9 @@ export function parseSupplierPdfItems(items, inheritedColumns = null) {
   const descriptionColumn = columnRange(header.columns, 'description');
   const quantityColumn = columnRange(header.columns, 'quantity');
   const hsnColumn = columnRange(header.columns, 'hsn');
+  const serialColumn = columnRange(header.columns, 'serial');
+  const imei1Column = columnRange(header.columns, 'imei1');
+  const imei2Column = columnRange(header.columns, 'imei2');
   const rateColumn = columnRange(header.columns, 'rate');
   const amountColumn = columnRange(header.columns, 'amount');
   const subtotalY = safeItems.filter(item => /sub\s*total|grand\s*total|amount\s*due|round\s*off/i.test(textOf(item)))
@@ -106,13 +112,17 @@ export function parseSupplierPdfItems(items, inheritedColumns = null) {
     const name = cell.filter(item => descriptionColumn && xOf(item) >= descriptionColumn.min && xOf(item) < descriptionMax)
       .sort((a, b) => yOf(b) - yOf(a)).map(textOf).join(' ').replace(/\s*\/\s*/g, '/').replace(/\s+/g, ' ').trim();
     const hsn = cell.filter(item => inColumn(item, hsnColumn)).map(textOf).join('').replace(/\D/g, '');
+    const readIdentifiers = range => cell.filter(item => inColumn(item, range)).map(textOf).join(' ').split(/[\s,;]+/).map(value => value.trim()).filter(value => value && /[a-z0-9]/i.test(value));
     const amount = findNumeric(cell, amountColumn);
     const rate = findNumeric(cell, rateColumn);
     const unitCost = amount && anchor.quantity ? amount / anchor.quantity : rate;
     const taxText = cell.filter(item => rateColumn && amountColumn && xOf(item) > rateColumn.x && xOf(item) < amountColumn.x).map(textOf).join(' ');
     const gstRates = [...taxText.matchAll(/(\d+(?:\.\d+)?)\s*%/g)].map(match => Number(match[1]));
     const gstRate = gstRates.length ? gstRates.reduce((sum, value) => sum + value, 0) : null;
-    return { name, hsn, quantity: anchor.quantity, unitCost, gstRate, unitCostIncludesGst: includesGst };
+    return {
+      name, hsn, quantity: anchor.quantity, unitCost, gstRate, unitCostIncludesGst: includesGst,
+      identifiers: readIdentifiers(serialColumn), imei1Values: readIdentifiers(imei1Column), imei2Values: readIdentifiers(imei2Column)
+    };
   }).filter(line => line.name.length >= 2 && line.quantity > 0 && line.unitCost > 0);
 
   return { hasSelectableText, invoiceNumber, invoiceDate, includesGst, columns: header.columns, lines: rows };
