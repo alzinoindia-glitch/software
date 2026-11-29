@@ -16,7 +16,7 @@ import {
 } from 'lucide-react';
 import { isImeiTrackedCategory } from '../utils/customTaxonomy';
 import { getSupplierBillDocument, saveSupplierBillDocument } from '../utils/supplierBillStore';
-import { getPurchaseCostBreakdown } from '../utils/gstPricing';
+import { getPurchaseCostBreakdown, getSalePriceBreakdown } from '../utils/gstPricing';
 import { countUniqueSupplierBills, getNetSupplierAllocations } from '../utils/supplierAccounting';
 import { applySupplierPayment } from '../utils/supplierPayments';
 import { findMatchingInventoryVariant } from '../utils/inventoryVariantMatch';
@@ -465,7 +465,7 @@ export default function ExpenseSupplier({
     for (const line of validLines) {
       const trackedByImei = isImeiTrackedCategory(line.product.category);
       const issue = validateSupplierLineIdentifiers({ line, quantity: line.quantity, imeiTracked: trackedByImei, existingIdentifiers: [...existingIdentifiers, ...seenBillIdentifiers] });
-      if (issue) { alert(line.product.name + ': ' + issue); return; }
+      if (issue) { alert(`${line.product.name}: ${issue}`); return; }
       getSupplierLineIdentifiers(line, trackedByImei).forEach(value => seenBillIdentifiers.add(String(value).trim().toLowerCase()));
     }
     const invoiceNumber = inwardInvoiceNumber.trim() || existingBill?.invoiceNumber || `SUP-${Date.now().toString().slice(-6)}`;
@@ -1443,7 +1443,7 @@ export default function ExpenseSupplier({
                         <textarea className="input-field" value={isImeiTrackedCategory(line.newProductCategory) ? (line.imei1Values.length ? line.imei1Values : line.identifiers).join('\n') : (line.identifiers.length ? line.identifiers : line.imei1Values).join('\n')} onChange={event => {
                           const values = parseSupplierIdentifierList(event.target.value);
                           updateInwardLine(line.id, isImeiTrackedCategory(line.newProductCategory) ? { imei1Values: values, identifiers: [] } : { identifiers: values, imei1Values: [] });
-                        }} placeholder={isImeiTrackedCategory(line.newProductCategory) ? 'IMEI 1 per unit, one per line (optional)' : 'Serial numbers, one per line (optional)'} aria-label={'New product ' + (index + 1) + ' identifiers'} rows={2} style={{ gridColumn: '1 / -1' }} />
+                        }} placeholder={isImeiTrackedCategory(line.newProductCategory) ? 'IMEI 1 per unit, one per line (optional)' : 'Serial numbers, one per line (optional)'} aria-label={`New product ${index + 1} identifiers`} rows={2} style={{ gridColumn: '1 / -1' }} />
                       </div>}
                       {line.productId && !line.isNewProduct && (() => {
                         const product = inventory.find(item => String(item.id) === String(line.productId));
@@ -1453,10 +1453,10 @@ export default function ExpenseSupplier({
                           <textarea className="input-field" value={mobile ? line.imei1Values.join('\n') : line.identifiers.join('\n')} onChange={event => {
                             const values = parseSupplierIdentifierList(event.target.value);
                             updateInwardLine(line.id, mobile ? { imei1Values: values } : { identifiers: values });
-                          }} placeholder={mobile ? 'Optional IMEI list, one per unit' : 'Optional serial list, one per unit'} aria-label={mobile ? 'Product IMEIs' : 'Product serial numbers'} rows={2} />
+                          }} placeholder={mobile ? `Up to ${Number(line.quantity) || 1} IMEIs; leave blank if not listed on bill` : `Up to ${Number(line.quantity) || 1} serial numbers; optional`} aria-label={`${mobile ? 'IMEI' : 'Serial number'} identifiers for product ${index + 1}`} rows={2} />
                           {mobile && <>
                             <label style={{ fontSize: '0.68rem', fontWeight: 600, display: 'block', marginTop: 5 }}>IMEI 2 per unit (if present)</label>
-                            <textarea className="input-field" value={line.imei2Values.join('\n')} onChange={event => updateInwardLine(line.id, { imei2Values: parseSupplierIdentifierList(event.target.value) })} placeholder="Optional second IMEI for dual-SIM phones" aria-label="Second IMEI list" rows={2} />
+                            <textarea className="input-field" value={line.imei2Values.join('\n')} onChange={event => updateInwardLine(line.id, { imei2Values: parseSupplierIdentifierList(event.target.value) })} placeholder="Optional second IMEI for dual-SIM phones" aria-label={`Second IMEI identifiers for product ${index + 1}`} rows={2} />
                           </>}
                         </div>;
                       })()}
@@ -1466,7 +1466,7 @@ export default function ExpenseSupplier({
                       <input type="number" min="1" step="1" value={line.quantity} onChange={event => updateInwardLine(line.id, { quantity: event.target.value })} required className="input-field" />
                     </div>
                     <div>
-                      <label style={{ fontSize: '0.7rem', fontWeight: 600 }}>Unit cost ₹ *</label>
+                      <label style={{ fontSize: '0.7rem', fontWeight: 600 }}>Supplier unit cost ₹ *</label>
                       <input type="number" min="0.01" step="0.01" value={line.unitCost} onChange={event => updateInwardLine(line.id, { unitCost: event.target.value })} required className="input-field" />
                       {(() => {
                         const storedProduct = line.isNewProduct
@@ -1493,7 +1493,7 @@ export default function ExpenseSupplier({
                               <option value="extra">Add GST to unit cost</option>
                             </select>
                             <div style={{ fontSize: '0.62rem', color: 'var(--text-muted)', marginTop: 3 }}>{line.gstInclusionSource === 'uploaded spreadsheet' || line.gstInclusionSource === 'uploaded PDF' || line.gstInclusionSource === 'uploaded bill' ? `Suggested from ${line.gstInclusionSource}; verify against invoice.` : line.gstInclusionSource === 'product setting' ? 'Prefilled from this product’s last purchase; change to match this invoice.' : 'Choose according to the supplier invoice.'}</div>
-                            {Number(line.unitCost) > 0 && <div style={{ fontSize: '0.66rem', color: 'var(--text-secondary)', marginTop: 3 }}>Product ₹{cost.taxable.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} + GST ({rate}%) ₹{cost.gst.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} = unit stock cost ₹{cost.gross.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>}
+                            {Number(line.unitCost) > 0 && <div style={{ fontSize: '0.66rem', color: 'var(--text-secondary)', marginTop: 3 }}>Cost before GST ₹{cost.taxable.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} + supplier GST ₹{cost.gst.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} = inventory cost / unit ₹{cost.gross.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} · Qty total ₹{(cost.gross * (Number(line.quantity) || 0)).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>}
                           </> : <div style={{ fontSize: '0.62rem', color: 'var(--text-muted)', marginTop: 4 }}>No GST applies to this product.</div>}
                         </>;
                       })()}
@@ -1506,6 +1506,18 @@ export default function ExpenseSupplier({
                         Selling price already includes GST
                       </label>
                       <div style={{ fontSize: '0.62rem', color: 'var(--text-muted)', marginTop: 3 }}>{line.sellPriceIncludesGst ? 'GST is split out of this price.' : 'Customer bill adds this product’s GST rate to this price.'}</div>
+                      {(() => {
+                        const product = line.isNewProduct
+                          ? { gstRate: Number(line.newProductGstRate) || 0, isGst: Number(line.newProductGstRate) > 0 }
+                          : inventory.find(item => String(item.id) === String(line.productId));
+                        const price = Number(line.sellPrice || product?.sellPrice || 0);
+                        if (!price) return null;
+                        const rate = productGstRate(product);
+                        const breakdown = getSalePriceBreakdown(price, 1, rate, line.sellPriceIncludesGst !== false, rate > 0);
+                        return <div style={{ fontSize: '0.66rem', color: 'var(--text-secondary)', marginTop: 3 }}>
+                          Taxable selling price ₹{breakdown.taxable.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} + GST ₹{breakdown.gst.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} = customer price / unit ₹{breakdown.gross.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                        </div>;
+                      })()}
                     </div>
                     <button type="button" className="btn-outline" title="Remove product" disabled={inwardItems.length === 1} onClick={() => setInwardItems(previous => previous.filter(item => item.id !== line.id))} style={{ color: 'var(--status-red)', padding: '0.45rem' }}><Trash2 size={14} /></button>
                     {(line.identifiers?.length > 0 || line.imei1Values?.length > 0 || line.imei2Values?.length > 0) && <div style={{ gridColumn: '1 / -1', fontSize: '0.7rem', color: 'var(--text-secondary)' }}>{line.identifiers.length + line.imei1Values.length + line.imei2Values.length} identifier(s) imported from bill; identifiers can also be added from inventory edit.</div>}

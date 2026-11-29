@@ -129,4 +129,3 @@ export const getReplacementRefundPaymentFields = ({ direction = '', amount = 0, 
     status: pending ? 'pending' : 'paid'
   };
 };
-

@@ -30,4 +30,3 @@ test('moves invoice identifiers into the correct fields after product category i
   const fromNewPhone = { identifiers: [], imei1Values: ['SN-1'] };
   assert.deepEqual(normalizeSupplierLineIdentifiers(fromNewPhone, false), { identifiers: ['SN-1'], imei1Values: [] });
 });
-
