@@ -21,6 +21,7 @@ import { countUniqueSupplierBills, getNetSupplierAllocations } from '../utils/su
 import { applySupplierPayment } from '../utils/supplierPayments';
 import { findMatchingInventoryVariant } from '../utils/inventoryVariantMatch';
 import { parseSupplierPdfPages, supplierPdfOcrWordsToItems } from '../utils/supplierPdfParser';
+import { getSupplierLineIdentifiers, parseSupplierIdentifierList, validateSupplierLineIdentifiers } from '../utils/supplierIdentifiers';
 
 const newInwardLine = () => ({ id: `LINE-${Date.now()}-${Math.random()}`, productId: '', quantity: '1', unitCost: '', unitCostIncludesGst: null, sellPrice: '', sellPriceIncludesGst: true, billGstRate: null, isNewProduct: false, newProductName: '', newProductCategory: '', newProductBrand: '', newProductHsn: '', newProductMrp: '', newProductGstRate: '', identifiers: [], imei1Values: [], imei2Values: [] });
 const productGstRate = product => Math.max(0, Number(product?.gstRate ?? (product?.isGst ? 18 : 0)) || 0);
@@ -296,6 +297,7 @@ export default function ExpenseSupplier({
         if (parsed.lines.length) {
           const lines = parsed.lines.map(parsedLine => {
             const product = findMatchingInventoryVariant(inventory, { name: parsedLine.name });
+            const mobile = isImeiTrackedCategory(product?.category);
             return {
               ...newInwardLine(),
               productId: product?.id || '',
@@ -307,6 +309,9 @@ export default function ExpenseSupplier({
               newProductHsn: parsedLine.hsn,
               newProductGstRate: parsedLine.gstRate == null ? '' : String(parsedLine.gstRate),
               billGstRate: parsedLine.gstRate,
+              identifiers: mobile ? [] : (parsedLine.identifiers || []),
+              imei1Values: [...(parsedLine.imei1Values || []), ...(mobile ? (parsedLine.identifiers || []) : [])],
+              imei2Values: parsedLine.imei2Values || [],
               unitCostIncludesGst: detected,
               gstInclusionSource: detected === null ? 'admin review required' : 'uploaded PDF'
             };
@@ -443,13 +448,21 @@ export default function ExpenseSupplier({
       alert('A bill line has more identifiers than received units. Check the spreadsheet quantity and serial/IMEI columns.');
       return;
     }
-    if (validLines.some(line => line.isNewProduct && isImeiTrackedCategory(line.product.category) && line.imei1Values.length < line.quantity)) {
-      alert('Enter one IMEI per new mobile unit before adding it to stock.');
-      return;
-    }
     const existingSupplier = suppliers.find(s => s.id === selectedSupplierId);
     const existingBill = editingBillId ? existingSupplier?.purchaseBills?.find(bill => bill.id === editingBillId) : null;
     if (editingBillId && (!existingBill || role !== 'admin')) return;
+    const oldBillIdentifiers = new Set((existingBill?.lines || []).flatMap(line => getSupplierLineIdentifiers(line, isImeiTrackedCategory(inventory.find(item => String(item.id) === String(line.productId))?.category)).map(value => String(value).trim().toLowerCase())));
+    const existingIdentifiers = inventory.flatMap(item => [
+      ...(item.units || []).filter(unit => unit.supplierBillId !== editingBillId).flatMap(unit => [unit.imei1, unit.imei2, unit.imei, unit.serialNumber]),
+      ...(item.imeis || []), ...(item.serialNumbers || [])
+    ]).filter(value => value && !oldBillIdentifiers.has(String(value).trim().toLowerCase()));
+    const seenBillIdentifiers = new Set();
+    for (const line of validLines) {
+      const trackedByImei = isImeiTrackedCategory(line.product.category);
+      const issue = validateSupplierLineIdentifiers({ line, quantity: line.quantity, imeiTracked: trackedByImei, existingIdentifiers: [...existingIdentifiers, ...seenBillIdentifiers] });
+      if (issue) { alert(line.product.name + ': ' + issue); return; }
+      getSupplierLineIdentifiers(line, trackedByImei).forEach(value => seenBillIdentifiers.add(String(value).trim().toLowerCase()));
+    }
     const invoiceNumber = inwardInvoiceNumber.trim() || existingBill?.invoiceNumber || `SUP-${Date.now().toString().slice(-6)}`;
     const billId = editingBillId || `BILL-${Date.now()}`;
     const duplicateBill = (existingSupplier?.purchaseBills || []).some(bill => bill.id !== billId && String(bill.invoiceNumber || '').trim().toLowerCase() === invoiceNumber.toLowerCase());
@@ -1345,7 +1358,7 @@ export default function ExpenseSupplier({
                 <label style={{ fontSize: '0.78rem', fontWeight: 700 }}>Products on this bill</label>
                 <button type="button" className="btn-outline" onClick={() => setInwardItems(previous => [...previous, newInwardLine()])} style={{ padding: '0.35rem 0.6rem', fontSize: '0.76rem' }}><Plus size={13} /> Add product</button>
               </div>
-              <div style={{ marginTop: -8, fontSize: '0.7rem', color: 'var(--text-secondary)' }}>Choose an inventory item or create a new unpublished product here. New mobile products need one IMEI per unit.</div>
+              <div style={{ marginTop: -8, fontSize: '0.7rem', color: 'var(--text-secondary)' }}>Choose an inventory item or create a new unpublished product. Add IMEIs or serial numbers when the invoice includes them; otherwise leave them blank and add them later from inventory.</div>
               <div style={{ display: 'flex', flexDirection: 'column', gap: '0.65rem', maxHeight: '32vh', overflowY: 'auto' }}>
                 {inwardItems.map((line, index) => (
                   <div key={line.id} className="illoca-card supplier-inward-line" style={{ padding: '0.7rem', display: 'grid', gridTemplateColumns: 'minmax(280px, 2fr) minmax(90px, 0.6fr) minmax(180px, 1.1fr) minmax(160px, 0.9fr) auto', gap: '0.5rem', alignItems: 'end' }}>
@@ -1422,11 +1435,26 @@ export default function ExpenseSupplier({
                         <input className="input-field" value={line.newProductBrand} onChange={event => updateInwardLine(line.id, { newProductBrand: event.target.value })} placeholder="Brand (optional)" aria-label={`New product ${index + 1} brand`} />
                         <input className="input-field" type="text" inputMode="numeric" maxLength={8} value={line.newProductHsn || ''} onChange={event => updateInwardLine(line.id, { newProductHsn: event.target.value.replace(/\D/g, '').slice(0, 8) })} placeholder="HSN code (optional)" aria-label={`New product ${index + 1} HSN code`} />
                         <select className="input-field" value={line.newProductGstRate} onChange={event => updateInwardLine(line.id, { newProductGstRate: event.target.value })} aria-label={`New product ${index + 1} GST rate`} required><option value="">Choose GST rate *</option><option value="0">Non-GST</option><option value="5">5% GST</option><option value="12">12% GST</option><option value="18">18% GST</option><option value="28">28% GST</option></select>
-                        <textarea className="input-field" value={isImeiTrackedCategory(line.newProductCategory) ? line.imei1Values.join('\n') : line.identifiers.join('\n')} onChange={event => {
-                          const values = event.target.value.split(/[\n,;]+/).map(value => value.trim()).filter(Boolean);
-                          updateInwardLine(line.id, isImeiTrackedCategory(line.newProductCategory) ? { imei1Values: values } : { identifiers: values });
-                        }} placeholder={isImeiTrackedCategory(line.newProductCategory) ? 'IMEI 1 per unit, one per line *' : 'Serial numbers, one per line (optional)'} aria-label={`New product ${index + 1} identifiers`} rows={2} style={{ gridColumn: '1 / -1' }} />
+                        <textarea className="input-field" value={isImeiTrackedCategory(line.newProductCategory) ? (line.imei1Values.length ? line.imei1Values : line.identifiers).join('\\n') : (line.identifiers.length ? line.identifiers : line.imei1Values).join('\\n')} onChange={event => {
+                          const values = parseSupplierIdentifierList(event.target.value);
+                          updateInwardLine(line.id, isImeiTrackedCategory(line.newProductCategory) ? { imei1Values: values, identifiers: [] } : { identifiers: values, imei1Values: [] });
+                        }} placeholder={isImeiTrackedCategory(line.newProductCategory) ? 'IMEI 1 per unit, one per line (optional)' : 'Serial numbers, one per line (optional)'} aria-label={'New product ' + (index + 1) + ' identifiers'} rows={2} style={{ gridColumn: '1 / -1' }} />
                       </div>}
+                      {line.productId && !line.isNewProduct && (() => {
+                        const product = inventory.find(item => String(item.id) === String(line.productId));
+                        const mobile = isImeiTrackedCategory(product?.category);
+                        return <div style={{ marginTop: 7 }}>
+                          <label style={{ fontSize: '0.68rem', fontWeight: 600, display: 'block' }}>{mobile ? 'IMEI 1 per unit (optional)' : 'Serial number per unit (optional)'}</label>
+                          <textarea className="input-field" value={mobile ? line.imei1Values.join('\\n') : line.identifiers.join('\\n')} onChange={event => {
+                            const values = parseSupplierIdentifierList(event.target.value);
+                            updateInwardLine(line.id, mobile ? { imei1Values: values } : { identifiers: values });
+                          }} placeholder={mobile ? 'Optional IMEI list, one per unit' : 'Optional serial list, one per unit'} aria-label={mobile ? 'Product IMEIs' : 'Product serial numbers'} rows={2} />
+                          {mobile && <>
+                            <label style={{ fontSize: '0.68rem', fontWeight: 600, display: 'block', marginTop: 5 }}>IMEI 2 per unit (if present)</label>
+                            <textarea className="input-field" value={line.imei2Values.join('\\n')} onChange={event => updateInwardLine(line.id, { imei2Values: parseSupplierIdentifierList(event.target.value) })} placeholder="Optional second IMEI for dual-SIM phones" aria-label="Second IMEI list" rows={2} />
+                          </>}
+                        </div>;
+                      })()}
                     </div>
                     <div>
                       <label style={{ fontSize: '0.7rem', fontWeight: 600 }}>Qty *</label>
