@@ -20,7 +20,7 @@ import { getPurchaseCostBreakdown } from '../utils/gstPricing';
 import { countUniqueSupplierBills, getNetSupplierAllocations } from '../utils/supplierAccounting';
 import { applySupplierPayment } from '../utils/supplierPayments';
 import { findMatchingInventoryVariant } from '../utils/inventoryVariantMatch';
-import { parseSupplierPdfPages, supplierPdfOcrWordsToItems } from '../utils/supplierPdfParser';
+import { parseSupplierOcrRows, parseSupplierPdfPages, supplierPdfOcrWordsToItems } from '../utils/supplierPdfParser';
 import { getSupplierLineIdentifiers, normalizeSupplierLineIdentifiers, parseSupplierIdentifierList, validateSupplierLineIdentifiers } from '../utils/supplierIdentifiers';
 
 const newInwardLine = () => ({ id: `LINE-${Date.now()}-${Math.random()}`, productId: '', quantity: '1', unitCost: '', unitCostIncludesGst: null, sellPrice: '', sellPriceIncludesGst: true, billGstRate: null, isNewProduct: false, newProductName: '', newProductCategory: '', newProductBrand: '', newProductHsn: '', newProductMrp: '', newProductGstRate: '', identifiers: [], imei1Values: [], imei2Values: [] });
@@ -289,6 +289,10 @@ export default function ExpenseSupplier({
           setInwardImportStatus('Product table not found. Starting on-device text recognition…');
           recognizedPages = await readScannedSupplierPdf(pdf, setInwardImportStatus);
           parsed = parseSupplierPdfPages(recognizedPages);
+          if (!parsed.lines.length) {
+            const recoveredLines = parseSupplierOcrRows(recognizedPages);
+            if (recoveredLines.length) parsed = { ...parsed, lines: recoveredLines };
+          }
         }
         const billText = recognizedPages.flat().map(item => item.str || '').join(' ');
         const detected = parsed.includesGst ?? inferGstInclusionFromText(billText);
@@ -318,7 +322,7 @@ export default function ExpenseSupplier({
           });
           setInwardItems(lines);
           setInwardGstHint(detected === null ? null : { includesGst: detected, source: 'uploaded PDF' });
-          alert(`${scannedOcrUsed ? 'Recognized' : 'Read'} ${lines.length} product line(s) from the ${scannedOcrUsed ? 'scanned PDF' : 'PDF'}. Verify every name, HSN, quantity, cost and GST setting, then match each product or choose “Add a new product”. Nothing is added to inventory until you submit the bill.`);
+          alert(`${scannedOcrUsed ? 'Recognized' : 'Read'} ${lines.length} product line(s) from the ${scannedOcrUsed ? 'scanned PDF' : 'PDF'}. OCR estimates need careful review: verify every name, HSN, quantity, cost and GST setting, then match each product or choose “Add a new product”. Nothing is added to inventory until you submit the bill.`);
         } else {
           alert(parsed.hasSelectableText
             ? 'The PDF contains selectable text, but its product table could not be identified. Add bill lines manually or upload an Excel/CSV file.'
