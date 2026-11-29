@@ -144,6 +144,64 @@ export function parseSupplierPdfPages(pages) {
   };
 }
 
+const nonProductRow = /\b(sub\s*total|grand\s*total|total\s*(?:amount|tax|qty|quantity)|amount\s*due|balance\s*due|round\s*off|taxable|cgst|sgst|igst|cess|discount|invoice|bill\s*no|hsn|description|particulars|quantity|qty|rate|price|amount|page\s*\d+)\b/i;
+const numberTokens = value => [...String(value || '').matchAll(/(?:₹\s*)?\(?-?\d[\d,]*(?:\.\d{1,2})?\)?/g)]
+  .map(match => ({ text: match[0], value: numeric(match[0]), index: match.index }))
+  .filter(token => token.value > 0);
+
+/**
+ * Best-effort OCR recovery for scanned supplier invoices whose table headers
+ * were not recognized. This intentionally returns draft candidates only; the
+ * caller must keep the normal admin review/submit flow in place.
+ */
+export function parseSupplierOcrRows(pages) {
+  const results = [];
+  for (const page of pages || []) {
+    const rows = groupByBaseline(page || []);
+    const candidates = [];
+    for (const row of rows) {
+      const rowText = row.items.map(textOf).join(' ').replace(/\s+/g, ' ').trim();
+      if (!rowText || nonProductRow.test(rowText)) continue;
+      const words = row.items.filter(item => /[a-z]{2,}/i.test(textOf(item)) && !/^nos?\.?$/i.test(textOf(item)));
+      const numbers = row.items.flatMap(item => numberTokens(textOf(item)).map(token => ({ ...token, x: xOf(item) })));
+      if (!words.length || numbers.length < 2) continue;
+
+      // Invoice item rows usually contain a small integer quantity followed by
+      // one or more monetary values. HSN-like 6–10 digit tokens are not qtys.
+      const lastDescriptionX = Math.max(...words.map(item => xOf(item)));
+      const quantityToken = numbers.find(token => token.x > lastDescriptionX && Number.isInteger(token.value) && token.value >= 1 && token.value <= 999 && String(Math.trunc(token.value)).length <= 3);
+      const moneyTokens = numbers.filter(token => token !== quantityToken && token.value >= 10 && token.value < 100000000 && (!Number.isInteger(token.value) || String(Math.trunc(token.value)).length < 6));
+      if (!quantityToken || !moneyTokens.length) continue;
+
+      const nameWords = row.items.filter(item => xOf(item) < quantityToken.x && /[\p{L}\p{N}]{2}/u.test(textOf(item))).map(textOf);
+      const name = nameWords.join(' ').replace(/[^\p{L}\p{N}&+./()' -]/gu, ' ').replace(/\s+/g, ' ').trim();
+      if (name.length < 3 || !/[a-z]{2,}/i.test(name)) continue;
+      const rightmostMoney = moneyTokens.sort((a, b) => a.x - b.x || a.index - b.index).at(-1);
+      candidates.push({
+        name,
+        hsn: '',
+        quantity: quantityToken.value,
+        // Use the rightmost amount as the invoice line total and derive unit
+        // cost. The admin can correct this if the bill's columns differ.
+        unitCost: Math.round((rightmostMoney.value / quantityToken.value) * 100) / 100,
+        gstRate: null,
+        unitCostIncludesGst: null,
+        identifiers: [],
+        imei1Values: [],
+        imei2Values: [],
+        extractionConfidence: 'review'
+      });
+    }
+    // OCR frequently emits the same row twice when text boxes overlap.
+    const seen = new Set();
+    candidates.forEach(candidate => {
+      const key = `${candidate.name.toLowerCase()}|${candidate.quantity}|${candidate.unitCost}`;
+      if (!seen.has(key)) { seen.add(key); results.push(candidate); }
+    });
+  }
+  return results;
+}
+
 export function supplierPdfOcrWordsToItems(words, viewport, scale = 1) {
   return (words || []).filter(word => String(word?.text || '').trim() && word?.bbox).map(word => {
     const x = Number(word.bbox.x0);
