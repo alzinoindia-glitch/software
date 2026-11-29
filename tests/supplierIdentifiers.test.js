@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { getSupplierLineIdentifiers, parseSupplierIdentifierList, validateSupplierLineIdentifiers } from '../src/utils/supplierIdentifiers.js';
+import { getSupplierLineIdentifiers, normalizeSupplierLineIdentifiers, parseSupplierIdentifierList, validateSupplierLineIdentifiers } from '../src/utils/supplierIdentifiers.js';
 
 test('quantity-only supplier receipt is valid when invoice has no IMEI or serial column', () => {
   const line = { imei1Values: [], imei2Values: [], identifiers: [] };
@@ -23,3 +23,11 @@ test('rejects excess, repeated, and already-stocked identifiers', () => {
 test('parses one identifier per line, comma, or semicolon', () => {
   assert.deepEqual(parseSupplierIdentifierList('IMEI-1\nIMEI-2, IMEI-3; IMEI-4'), ['IMEI-1', 'IMEI-2', 'IMEI-3', 'IMEI-4']);
 });
+
+test('moves invoice identifiers into the correct fields after product category is confirmed', () => {
+  const fromPdf = { identifiers: ['IMEI-1', 'IMEI-2'], imei1Values: [] };
+  assert.deepEqual(normalizeSupplierLineIdentifiers(fromPdf, true), { identifiers: [], imei1Values: ['IMEI-1', 'IMEI-2'] });
+  const fromNewPhone = { identifiers: [], imei1Values: ['SN-1'] };
+  assert.deepEqual(normalizeSupplierLineIdentifiers(fromNewPhone, false), { identifiers: ['SN-1'], imei1Values: [] });
+});
+
