@@ -29,6 +29,7 @@ const getSupplierDraftCategory = line => line?.newProductCategory === '__add_cus
   : String(line?.newProductCategory || '').trim();
 const productGstRate = product => Math.max(0, Number(product?.gstRate ?? (product?.isGst ? 18 : 0)) || 0);
 const normalizedHeader = value => String(value || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+const normalizedSupplierName = value => String(value || '').toLowerCase().replace(/\b(private limited|pvt ltd|limited|ltd)\b/g, ' ').replace(/[^a-z0-9]/g, '');
 const getCell = (row, ...names) => {
   const keys = Object.keys(row || {});
   const key = keys.find(candidate => names.includes(normalizedHeader(candidate)));
@@ -164,6 +165,7 @@ export default function ExpenseSupplier({
   // Stock Purchase Inward state
   const [showInwardModal, setShowInwardModal] = useState(false);
   const [selectedSupplierId, setSelectedSupplierId] = useState('');
+  const [detectedSupplierDraft, setDetectedSupplierDraft] = useState(null);
   const [inwardItems, setInwardItems] = useState([newInwardLine()]);
   const [supplierProductSearch, setSupplierProductSearch] = useState({});
   const [inwardDocument, setInwardDocument] = useState(null);
@@ -179,6 +181,8 @@ export default function ExpenseSupplier({
   const [supplierPaymentMode, setSupplierPaymentMode] = useState('Cash');
   const [supplierPaymentReference, setSupplierPaymentReference] = useState('');
   const [supplierPaymentNote, setSupplierPaymentNote] = useState('');
+  const selectedInwardSupplier = suppliers.find(supplier => String(supplier.id) === String(selectedSupplierId))
+    || (detectedSupplierDraft && String(detectedSupplierDraft.id) === String(selectedSupplierId) ? detectedSupplierDraft : null);
 
   const expenseCategories = [
     'Shop Rent',
@@ -312,6 +316,7 @@ export default function ExpenseSupplier({
     }));
     setEditingBillId(bill.id);
     setSelectedSupplierId(supplierId);
+    setDetectedSupplierDraft(null);
     setInwardInvoiceNumber(bill.invoiceNumber || '');
     setInwardDate(bill.date || getLocalDateString());
     setInwardItems(lines.length ? lines : [newInwardLine()]);
@@ -322,6 +327,8 @@ export default function ExpenseSupplier({
 
   const handleBillFile = async file => {
     if (!file) return;
+    if (detectedSupplierDraft?.id === selectedSupplierId) setSelectedSupplierId('');
+    setDetectedSupplierDraft(null);
     setInwardDocument(file);
     setInwardGstHint(null);
     setIsImportingBill(true);
@@ -351,6 +358,32 @@ export default function ExpenseSupplier({
           if (!parsed.lines.length) {
             const recoveredLines = parseSupplierOcrRows(recognizedPages);
             if (recoveredLines.length) parsed = { ...parsed, lines: recoveredLines };
+          }
+        }
+        if (parsed.supplier) {
+          const detectedSupplier = parsed.supplier;
+          const detectedGstin = String(detectedSupplier.gstin || '').replace(/\s/g, '').toUpperCase();
+          const detectedPhone = String(detectedSupplier.phone || '').replace(/\D/g, '').slice(-10);
+          const matchingSupplier = suppliers.find(supplier =>
+            (detectedGstin && String(supplier.gstin || '').replace(/\s/g, '').toUpperCase() === detectedGstin)
+            || (detectedPhone && String(supplier.phone || '').replace(/\D/g, '').slice(-10) === detectedPhone)
+            || (detectedSupplier.name && normalizedSupplierName(supplier.name) === normalizedSupplierName(detectedSupplier.name))
+          );
+          if (matchingSupplier) {
+            setSelectedSupplierId(String(matchingSupplier.id));
+            setDetectedSupplierDraft(null);
+          } else if (detectedSupplier.name || detectedGstin) {
+            const draft = {
+              id: `DRAFT-SUPP-${Date.now()}`,
+              name: detectedSupplier.name || `Supplier ${detectedGstin}`,
+              contactPerson: '',
+              phone: detectedSupplier.phone || '',
+              city: detectedSupplier.city || '',
+              gstin: detectedSupplier.gstin || '',
+              isInvoiceDetected: true
+            };
+            setDetectedSupplierDraft(draft);
+            setSelectedSupplierId(draft.id);
           }
         }
         const billText = recognizedPages.flat().map(item => item.str || '').join(' ');
@@ -467,7 +500,8 @@ export default function ExpenseSupplier({
 
   const handleStockInward = async (e) => {
     e.preventDefault();
-    if (!selectedSupplierId || !inwardItems.length) return;
+    const supplier = selectedInwardSupplier;
+    if (!supplier || !inwardItems.length) return;
     const validLines = inwardItems.map((line, index) => {
       const quantity = Number.parseInt(line.quantity, 10);
       const unitCost = Number.parseFloat(line.unitCost);
@@ -507,7 +541,7 @@ export default function ExpenseSupplier({
         stock: 0, lowStockThreshold: 2, rack: 'R-01', bin: 'B-01', locations: [],
         units: [], imeis: [], serialNumbers: [], barcodes: [], status: 'Active', isPublished: false,
         supplierId: selectedSupplierId,
-        supplierName: suppliers.find(supplier => String(supplier.id) === String(selectedSupplierId))?.name || ''
+        supplierName: supplier.name || ''
       };
       const matchedProduct = findMatchingInventoryVariant(inventory, proposedProduct);
       if (matchedProduct) return { ...normalizeSupplierLineIdentifiers(line, isImeiTrackedCategory(matchedProduct.category)), productId: matchedProduct.id, isNewProduct: false, quantity, unitCost, product: matchedProduct };
@@ -530,7 +564,7 @@ export default function ExpenseSupplier({
       alert('A bill line has more identifiers than received units. Check the spreadsheet quantity and serial/IMEI columns.');
       return;
     }
-    const existingSupplier = suppliers.find(s => s.id === selectedSupplierId);
+    const existingSupplier = supplier;
     const existingBill = editingBillId ? existingSupplier?.purchaseBills?.find(bill => bill.id === editingBillId) : null;
     if (editingBillId && (!existingBill || role !== 'admin')) return;
     const oldBillIdentifiers = new Set((existingBill?.lines || []).flatMap(line => getSupplierLineIdentifiers(line, isImeiTrackedCategory(inventory.find(item => String(item.id) === String(line.productId))?.category)).map(value => String(value).trim().toLowerCase())));
@@ -575,7 +609,6 @@ export default function ExpenseSupplier({
       };
     });
     const billTotal = billLines.reduce((sum, line) => sum + line.totalAmount, 0);
-    const supplier = suppliers.find(s => s.id === selectedSupplierId);
     if (existingBill && billTotal + 0.01 < Number(existingBill.paidAmount || 0)) {
       alert(`This bill already has ${Number(existingBill.paidAmount).toLocaleString('en-IN')} paid. The edited bill total cannot be lower than the amount already paid.`);
       return;
@@ -717,17 +750,24 @@ export default function ExpenseSupplier({
       };
     })]);
 
-    setSuppliers(prev => prev.map(s => s.id === selectedSupplierId ? {
-      ...s,
-      balancePayable: Math.max(0, (Number(s.balancePayable) || 0) + (billTotal - Number(existingBill?.paidAmount || 0)) - Number(existingBill?.balanceDue ?? Math.max(0, Number(existingBill?.totalAmount || 0) - Number(existingBill?.paidAmount || 0)))),
-      purchaseBills: existingBill ? (s.purchaseBills || []).map(previous => previous.id === billId ? bill : previous) : [bill, ...(s.purchaseBills || [])],
-    } : s));
+    setSuppliers(prev => {
+      const supplierExists = prev.some(item => String(item.id) === String(selectedSupplierId));
+      const updatedSupplier = {
+        ...supplier,
+        balancePayable: Math.max(0, (Number(supplier.balancePayable) || 0) + (billTotal - Number(existingBill?.paidAmount || 0)) - Number(existingBill?.balanceDue ?? Math.max(0, Number(existingBill?.totalAmount || 0) - Number(existingBill?.paidAmount || 0)))),
+        purchaseBills: existingBill ? (supplier.purchaseBills || []).map(previous => previous.id === billId ? bill : previous) : [bill, ...(supplier.purchaseBills || [])]
+      };
+      return supplierExists
+        ? prev.map(item => String(item.id) === String(selectedSupplierId) ? updatedSupplier : item)
+        : [{ ...updatedSupplier, balancePayable: bill.balanceDue, payments: updatedSupplier.payments || [] }, ...prev];
+    });
 
     alert(existingBill ? `Updated supplier bill ${invoiceNumber}. Stock and payable totals were adjusted.` : `Received ${bill.quantity} units from ${supplier?.name || 'supplier'} and recorded bill ${invoiceNumber}.`);
     setShowInwardModal(false);
     setEditingBillId('');
     setInwardItems([newInwardLine()]);
     setInwardDocument(null);
+    setDetectedSupplierDraft(null);
     setInwardGstHint(null);
     setInwardGstHint(null);
     setInwardInvoiceNumber('');
@@ -849,6 +889,7 @@ export default function ExpenseSupplier({
   }, [invoices, inventory]);
   const openInwardForSupplier = (supplierId, draftLines = []) => {
     setEditingBillId('');
+    setDetectedSupplierDraft(null);
     setSelectedSupplierId(supplierId || '');
     setInwardItems(draftLines.length ? draftLines.map(draft => {
       const product = inventory.find(item => String(item.id) === String(draft.productId));
@@ -1427,14 +1468,28 @@ export default function ExpenseSupplier({
                 <label style={{ fontSize: '0.75rem', fontWeight: 600, display: 'block', marginBottom: '0.25rem' }}>Select Supplier</label>
                 <select 
                   value={selectedSupplierId} 
-                  onChange={(e) => setSelectedSupplierId(e.target.value)}
+                  onChange={(e) => {
+                    const value = e.target.value;
+                    if (value !== detectedSupplierDraft?.id) setDetectedSupplierDraft(null);
+                    setSelectedSupplierId(value);
+                  }}
                   required
                   disabled={Boolean(editingBillId)}
                   className="input-field"
                 >
                   <option value="">-- Choose Supplier --</option>
                   {suppliers.map(s => <option key={s.id} value={s.id}>{s.name} ({s.city})</option>)}
+                  {detectedSupplierDraft && <option value={detectedSupplierDraft.id}>{detectedSupplierDraft.name || 'Detected supplier'} · New from invoice</option>}
                 </select>
+                {selectedInwardSupplier && <div className="illoca-card" style={{ marginTop: 7, padding: '0.65rem 0.75rem', background: 'var(--bg-main)', fontSize: '0.72rem' }}>
+                  <strong style={{ display: 'block', marginBottom: 4 }}>{detectedSupplierDraft?.id === selectedSupplierId ? 'Supplier detected on invoice · will be saved with this bill' : 'Selected supplier'}</strong>
+                  {detectedSupplierDraft?.id === selectedSupplierId ? <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(180px,1fr))', gap: 6 }}>
+                    <input className="input-field" value={detectedSupplierDraft.name} onChange={event => setDetectedSupplierDraft(previous => ({ ...previous, name: event.target.value }))} placeholder="Supplier name *" aria-label="Invoice supplier name" required />
+                    <input className="input-field" value={detectedSupplierDraft.gstin} onChange={event => setDetectedSupplierDraft(previous => ({ ...previous, gstin: event.target.value.toUpperCase() }))} placeholder="GSTIN" aria-label="Invoice supplier GSTIN" />
+                    <input className="input-field" value={detectedSupplierDraft.phone} onChange={event => setDetectedSupplierDraft(previous => ({ ...previous, phone: event.target.value }))} placeholder="Phone" aria-label="Invoice supplier phone" />
+                    <input className="input-field" value={detectedSupplierDraft.city} onChange={event => setDetectedSupplierDraft(previous => ({ ...previous, city: event.target.value }))} placeholder="City / address" aria-label="Invoice supplier city" />
+                  </div> : <div>{[selectedInwardSupplier.name, selectedInwardSupplier.gstin, selectedInwardSupplier.phone, selectedInwardSupplier.city].filter(Boolean).join(' · ') || 'Supplier details not recorded'}</div>}
+                </div>}
               </div>
 
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem' }}>
