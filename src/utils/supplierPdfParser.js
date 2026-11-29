@@ -6,7 +6,7 @@ const numeric = value => {
 const textOf = item => String(item?.str || '').trim();
 const xOf = item => Number(item?.transform?.[4] || 0);
 const yOf = item => Number(item?.transform?.[5] || 0);
-const isNumberCell = value => /^\s*(?:₹\s*)?[\d,]+(?:\.\d+)?\s*(?:pcs?|units?|nos?\.?)?\s*$/i.test(String(value || ''));
+const isNumberCell = value => /^\s*(?:₹\s*)?[\d,]+(?:\.\d+)?\s*(?:(?:pcs?|units?|nos?)(?:['’]s)?\.?)?\s*$/i.test(String(value || ''));
 
 const groupByBaseline = items => {
   const groups = [];
@@ -25,15 +25,25 @@ const groupByBaseline = items => {
 const headerKind = value => {
   const text = String(value || '').toLowerCase().replace(/[^a-z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim();
   if (/\b(qty|quantity|units)\b/.test(text)) return 'quantity';
+  if (/\bimei\s*2\b/.test(text)) return 'imei2';
+  if (/\bimei\s*1\b|\bimeis?\b/.test(text)) return 'imei1';
+  if (/\b(serial|sno|serial no)\b/.test(text)) return 'serial';
   if (/\b(hsn|sac)\b/.test(text)) return 'hsn';
+  if (/^(?:gst|tax)(?: rate)?$/.test(text)) return 'gst';
+  // A tax component column must never be mistaken for the product line amount.
+  // Prefer the invoice's final amount column for stock cost extraction.
+  if (/\b(cgst|sgst|igst|gst|tax)\b/.test(text) && /\b(amount|amt)\b/.test(text) && !/\b(taxable|net|base)\b/.test(text)) return 'taxAmount';
   if (/\b(rate|unit price|price|unit cost|cost)\b/.test(text)) return 'rate';
   if (/\b(amount|line total|total|taxable value|net amount)\b/.test(text)) return 'amount';
   if (/\b(description|particulars|product|item|goods)\b/.test(text)) return 'description';
   return '';
 };
 
-const columnRange = (columns, kind) => {
-  const column = columns.find(item => item.kind === kind);
+const columnRange = (columns, kind, preferredX = null) => {
+  const matches = columns.filter(item => item.kind === kind).sort((a, b) => a.x - b.x);
+  const column = preferredX == null
+    ? (kind === 'amount' ? matches[matches.length - 1] : matches[0])
+    : matches.find(item => item.x === preferredX);
   if (!column) return null;
   const positions = [...new Set(columns.map(item => item.x))].sort((a, b) => a - b);
   const index = positions.indexOf(column.x);
@@ -54,11 +64,15 @@ export function parseSupplierPdfItems(items, inheritedColumns = null) {
   const text = safeItems.map(textOf).join(' ');
   const labeledInvoiceNumber = text.match(/\b(?:tax\s+invoice|invoice|bill)\s*(?:no\.?|number|#)\s*[:#-]?\s*([A-Z0-9][A-Z0-9/-]{1,})/i)?.[1] || '';
   const invoiceNumber = labeledInvoiceNumber || text.match(/\bINV[-/][A-Z0-9-]+\b/i)?.[0] || '';
-  const dateMatch = text.match(/\b(?:invoice\s+date|date)\s*:?\s*(?:(\d{1,2})[/-](\d{1,2})[/-](\d{4})|(\d{4})[-/](\d{1,2})[-/](\d{1,2}))/i);
+  const dateMatch = text.match(/\b(?:invoice\s+date|dated?|date)\s*:?\s*(?:(\d{1,2})[/-](\d{1,2})[/-](\d{2,4})|(\d{4})[-/](\d{1,2})[-/](\d{1,2})|(\d{1,2})[-\s]([a-z]{3,9})[-\s](\d{2,4}))/i);
+  const monthNumbers = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
+  const normalizedYear = year => Number(year) < 100 ? `20${String(year).padStart(2, '0')}` : String(year);
   const invoiceDate = dateMatch
     ? (dateMatch[4]
-      ? dateMatch[4] + '-' + dateMatch[5].padStart(2, '0') + '-' + dateMatch[6].padStart(2, '0')
-      : dateMatch[3] + '-' + dateMatch[2].padStart(2, '0') + '-' + dateMatch[1].padStart(2, '0'))
+      ? `${dateMatch[4]}-${dateMatch[5].padStart(2, '0')}-${dateMatch[6].padStart(2, '0')}`
+      : dateMatch[7]
+        ? `${normalizedYear(dateMatch[9])}-${String(monthNumbers[dateMatch[8].slice(0, 3).toLowerCase()] || 0).padStart(2, '0')}-${dateMatch[7].padStart(2, '0')}`
+        : `${normalizedYear(dateMatch[3])}-${dateMatch[2].padStart(2, '0')}-${dateMatch[1].padStart(2, '0')}`)
     : '';
   const gstText = text.toLowerCase().replace(/[()]/g, ' ');
   const includesGst = /\b(?:tax|gst)\s+inclusive\b|\binclusive\s+(?:of\s+)?(?:all\s+)?(?:tax|gst)\b|\b(?:tax|gst)\s+included\b/.test(gstText)
@@ -81,9 +95,21 @@ export function parseSupplierPdfItems(items, inheritedColumns = null) {
   const descriptionColumn = columnRange(header.columns, 'description');
   const quantityColumn = columnRange(header.columns, 'quantity');
   const hsnColumn = columnRange(header.columns, 'hsn');
-  const rateColumn = columnRange(header.columns, 'rate');
+  const serialColumn = columnRange(header.columns, 'serial');
+  const imei1Column = columnRange(header.columns, 'imei1');
+  const imei2Column = columnRange(header.columns, 'imei2');
+  const rateColumns = header.columns.filter(item => item.kind === 'rate');
+  const inclusiveRateLabel = baselines.flatMap(row => row.items
+    .filter(item => yOf(item) < header.y && yOf(item) >= header.y - 15 && /incl(?:usive)?\.?\s*(?:of\s*)?tax/i.test(textOf(item)))
+    .map(item => ({ x: xOf(item), y: yOf(item) })))[0];
+  const inclusiveRateHeader = inclusiveRateLabel && rateColumns
+    .map(column => ({ ...column, distance: Math.abs(column.x - inclusiveRateLabel.x) }))
+    .filter(column => column.distance <= 30)
+    .sort((a, b) => a.distance - b.distance)[0];
+  const rateColumn = columnRange(header.columns, 'rate', inclusiveRateHeader?.x ?? null);
+  const gstColumn = columnRange(header.columns, 'gst');
   const amountColumn = columnRange(header.columns, 'amount');
-  const subtotalY = safeItems.filter(item => /sub\s*total|grand\s*total|amount\s*due|round\s*off/i.test(textOf(item)))
+  const subtotalY = safeItems.filter(item => /sub\s*total|grand\s*total|amount\s*due|round\s*off|^\s*total\s*:?\s*$/i.test(textOf(item)))
     .map(yOf).filter(y => y < header.y).sort((a, b) => b - a)[0];
   const dataBottom = subtotalY ?? Math.min(...safeItems.filter(item => yOf(item) < header.y).map(yOf), 0);
   const anchors = baselines.filter(row => row.y < header.y - 2 && row.y > dataBottom - 2)
@@ -97,18 +123,30 @@ export function parseSupplierPdfItems(items, inheritedColumns = null) {
   const rows = anchors.map((anchor, index) => {
     const nextAnchor = anchors[index + 1];
     const bottom = nextAnchor ? nextAnchor.y + 2 : dataBottom - 1;
-    const cell = safeItems.filter(item => yOf(item) <= anchor.y + 2 && yOf(item) > bottom);
+    const labelBoundary = baselines.filter(row => row.y < anchor.y - 2 && row.y > bottom
+      && row.items.some(item => /\b(cgst|sgst|igst|cess)\s*(?:output|input)?\b|sub\s*total|grand\s*total|amount\s*due|round\s*off|^total$/i.test(textOf(item))))
+      .map(row => row.y).sort((a, b) => b - a)[0];
+    const cellBottom = labelBoundary == null ? bottom : Math.max(bottom, labelBoundary + 2);
+    const cell = safeItems.filter(item => yOf(item) <= anchor.y + 2 && yOf(item) > cellBottom);
     const descriptionMax = hsnColumn ? hsnColumn.min : quantityColumn?.min;
-    const name = cell.filter(item => descriptionColumn && xOf(item) >= descriptionColumn.min && xOf(item) < descriptionMax)
+    const name = cell.filter(item => descriptionColumn && xOf(item) >= descriptionColumn.min && xOf(item) < descriptionMax
+      && !inColumn(item, gstColumn)
+      && !(xOf(item) < descriptionColumn.x - 10 && /^\d{1,3}$/.test(textOf(item))))
       .sort((a, b) => yOf(b) - yOf(a)).map(textOf).join(' ').replace(/\s*\/\s*/g, '/').replace(/\s+/g, ' ').trim();
     const hsn = cell.filter(item => inColumn(item, hsnColumn)).map(textOf).join('').replace(/\D/g, '');
+    const readIdentifiers = range => cell.filter(item => inColumn(item, range)).map(textOf).join(' ').split(/[\s,;]+/).map(value => value.trim()).filter(value => value && /[a-z0-9]/i.test(value));
     const amount = findNumeric(cell, amountColumn);
     const rate = findNumeric(cell, rateColumn);
-    const unitCost = amount && anchor.quantity ? amount / anchor.quantity : rate;
+    const unitCost = inclusiveRateHeader && rate ? rate : amount && anchor.quantity ? amount / anchor.quantity : rate;
     const taxText = cell.filter(item => rateColumn && amountColumn && xOf(item) > rateColumn.x && xOf(item) < amountColumn.x).map(textOf).join(' ');
-    const gstRates = [...taxText.matchAll(/(\d+(?:\.\d+)?)\s*%/g)].map(match => Number(match[1]));
+    const gstColumnText = cell.filter(item => inColumn(item, gstColumn)).map(textOf).join(' ');
+    const gstSource = gstColumnText || taxText;
+    const gstRates = [...gstSource.matchAll(/(\d+(?:\.\d+)?)\s*%/g)].map(match => Number(match[1]));
     const gstRate = gstRates.length ? gstRates.reduce((sum, value) => sum + value, 0) : null;
-    return { name, hsn, quantity: anchor.quantity, unitCost, gstRate, unitCostIncludesGst: includesGst };
+    return {
+      name, hsn, quantity: anchor.quantity, unitCost, gstRate, unitCostIncludesGst: inclusiveRateHeader ? true : includesGst,
+      identifiers: readIdentifiers(serialColumn), imei1Values: readIdentifiers(imei1Column), imei2Values: readIdentifiers(imei2Column)
+    };
   }).filter(line => line.name.length >= 2 && line.quantity > 0 && line.unitCost > 0);
 
   return { hasSelectableText, invoiceNumber, invoiceDate, includesGst, columns: header.columns, lines: rows };
@@ -128,6 +166,64 @@ export function parseSupplierPdfPages(pages) {
     includesGst: results.find(result => result.includesGst != null)?.includesGst ?? null,
     lines: results.flatMap(result => result.lines)
   };
+}
+
+const nonProductRow = /\b(sub\s*total|grand\s*total|total\s*(?:amount|tax|qty|quantity)|amount\s*due|balance\s*due|round\s*off|taxable|cgst|sgst|igst|cess|discount|invoice|bill\s*no|hsn|description|particulars|quantity|qty|rate|price|amount|page\s*\d+)\b/i;
+const numberTokens = value => [...String(value || '').matchAll(/(?:₹\s*)?\(?-?\d[\d,]*(?:\.\d{1,2})?\)?/g)]
+  .map(match => ({ text: match[0], value: numeric(match[0]), index: match.index }))
+  .filter(token => token.value > 0);
+
+/**
+ * Best-effort OCR recovery for scanned supplier invoices whose table headers
+ * were not recognized. This intentionally returns draft candidates only; the
+ * caller must keep the normal admin review/submit flow in place.
+ */
+export function parseSupplierOcrRows(pages) {
+  const results = [];
+  for (const page of pages || []) {
+    const rows = groupByBaseline(page || []);
+    const candidates = [];
+    for (const row of rows) {
+      const rowText = row.items.map(textOf).join(' ').replace(/\s+/g, ' ').trim();
+      if (!rowText || nonProductRow.test(rowText)) continue;
+      const words = row.items.filter(item => /[a-z]{2,}/i.test(textOf(item)) && !/^nos?\.?$/i.test(textOf(item)));
+      const numbers = row.items.flatMap(item => numberTokens(textOf(item)).map(token => ({ ...token, x: xOf(item) })));
+      if (!words.length || numbers.length < 2) continue;
+
+      // Invoice item rows usually contain a small integer quantity followed by
+      // one or more monetary values. HSN-like 6–10 digit tokens are not qtys.
+      const lastDescriptionX = Math.max(...words.map(item => xOf(item)));
+      const quantityToken = numbers.find(token => token.x > lastDescriptionX && Number.isInteger(token.value) && token.value >= 1 && token.value <= 999 && String(Math.trunc(token.value)).length <= 3);
+      const moneyTokens = numbers.filter(token => token !== quantityToken && token.value >= 10 && token.value < 100000000 && (!Number.isInteger(token.value) || String(Math.trunc(token.value)).length < 6));
+      if (!quantityToken || !moneyTokens.length) continue;
+
+      const nameWords = row.items.filter(item => xOf(item) < quantityToken.x && /[\p{L}\p{N}]{2}/u.test(textOf(item))).map(textOf);
+      const name = nameWords.join(' ').replace(/[^\p{L}\p{N}&+./()' -]/gu, ' ').replace(/\s+/g, ' ').trim();
+      if (name.length < 3 || !/[a-z]{2,}/i.test(name)) continue;
+      const rightmostMoney = moneyTokens.sort((a, b) => a.x - b.x || a.index - b.index).at(-1);
+      candidates.push({
+        name,
+        hsn: '',
+        quantity: quantityToken.value,
+        // Use the rightmost amount as the invoice line total and derive unit
+        // cost. The admin can correct this if the bill's columns differ.
+        unitCost: Math.round((rightmostMoney.value / quantityToken.value) * 100) / 100,
+        gstRate: null,
+        unitCostIncludesGst: null,
+        identifiers: [],
+        imei1Values: [],
+        imei2Values: [],
+        extractionConfidence: 'review'
+      });
+    }
+    // OCR frequently emits the same row twice when text boxes overlap.
+    const seen = new Set();
+    candidates.forEach(candidate => {
+      const key = `${candidate.name.toLowerCase()}|${candidate.quantity}|${candidate.unitCost}`;
+      if (!seen.has(key)) { seen.add(key); results.push(candidate); }
+    });
+  }
+  return results;
 }
 
 export function supplierPdfOcrWordsToItems(words, viewport, scale = 1) {

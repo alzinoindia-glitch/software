@@ -46,10 +46,10 @@ import { HardwareBarcodeScannerEngine, playDeviceBeep } from '../utils/hardwareD
 const CameraBarcodeScannerModal = lazy(() => import('./CameraBarcodeScannerModal'));
 import { openWhatsAppInvoice } from '../utils/whatsappAutomation';
 import { lookupProductByBarcodeOrImei } from '../utils/productSuggestions';
-import { applySaleDiscount, getSalePriceBreakdown } from '../utils/gstPricing';
+import { applySaleDiscount, getPurchaseCostBreakdown, getSalePriceBreakdown } from '../utils/gstPricing';
 import { findProductFromScan, STANDARD_PRODUCT_TERMS_PRESETS, normalizeProductTerms } from '../utils/productTerms';
 import { BASE_CATEGORIES, isUsedMobileProduct, normalizeProductCategory, productCategoriesMatch } from '../utils/customTaxonomy';
-import { getSupplierUnitCostBreakdown } from '../utils/supplierAccounting';
+import { getInvoiceItemProfitCost, getSupplierUnitCostBreakdown } from '../utils/supplierAccounting';
 
 const getPosGstRate = item => {
   const rate = Number(item?.gstRate);
@@ -314,6 +314,12 @@ export default function PosBilling({
     selectedUnitIds: item.selectedUnitIds || [],
     quantity: item.qty,
     fallbackUnitCost: item.buyPrice,
+    fallbackTaxableUnitCost: item.buyCostBase !== undefined && item.buyCostBase !== null
+      ? item.buyCostBase
+      : (item.buyPriceIncludesGst !== undefined
+        ? getPurchaseCostBreakdown(item.buyPrice, item.purchaseGstRate ?? item.gstRate, true).taxable
+        : null),
+    fallbackGstRate: item.purchaseGstRate ?? item.gstRate,
     supplierId: item.supplierId,
     supplierName: item.supplierName
   });
@@ -727,8 +733,14 @@ export default function PosBilling({
   // Total line profit (for admin mode)
   const totalProfit = discountedSaleLines.reduce((sum, line) => {
     const cost = getCartCostBreakdown(line.item);
-    return sum + line.totals.taxable - cost.totalCost;
+    return sum + line.totals.taxable - cost.taxableCostTotal;
   }, 0);
+  const totalCostCoverage = discountedSaleLines.every(({ item }) =>
+    Number(item.buyPrice || 0) > 0 || Number(item.buyCostBase || 0) > 0 || (item.allTrackedUnits || []).some(unit =>
+      Number(unit.purchaseCost || unit.purchaseCostEntered || unit.unitRecord?.purchaseCost || unit.unitRecord?.purchaseCostEntered || 0) > 0
+    )
+  );
+  const profitMarginPercent = totalTaxable > 0 ? (totalProfit / totalTaxable) * 100 : 0;
 
   // EMI auto-calculated loan amount
   const emiLoanAmount = Math.max(0, grandTotal - (Number(emiDownPayment) || 0));
@@ -959,13 +971,16 @@ export default function PosBilling({
         priceIncludesGst: linePriceIncludesGst,
         buyPrice: cost.averageUnitCost,
         costOfGoods: cost.totalCost,
+        purchaseGstRate: item.purchaseGstRate ?? item.gstRate ?? 0,
+        profitCostPerUnit: cost.averageTaxableUnitCost,
+        profitCostOfGoods: cost.taxableCostTotal,
         unattributedSupplierQuantity: cost.unattributedQuantity,
         soldUnitRecords: cost.soldUnitRecords,
         gstRate: isNonGst ? 0 : item.gstRate,
         taxable: tax.taxable,
         gstAmount: tax.gst,
         total: tax.gross,
-        profit: tax.taxable - cost.totalCost,
+        profit: tax.taxable - cost.taxableCostTotal,
         warranty: item.warrantyIncluded ? (item.warranty || '').trim() : '',
         termsAndConditions: normalizeProductTerms(item.termsAndConditions),
         supplierAllocations: cost.supplierAllocations,
@@ -1127,7 +1142,7 @@ export default function PosBilling({
         total: discountedBreakdowns[index].gross,
         taxable: discountedBreakdowns[index].taxable,
         gstAmount: discountedBreakdowns[index].gst,
-        profit: discountedBreakdowns[index].taxable - (Number(it.buyPrice) || 0) * Number(it.qty)
+        profit: discountedBreakdowns[index].taxable - getInvoiceItemProfitCost(it)
       })),
       taxableAmount: taxable,
       cgstTotal: cgst,
@@ -1140,7 +1155,7 @@ export default function PosBilling({
       balanceDue: khata,
       khataDue: khata,
       paymentStatus: isEmiInvoice ? 'EMI_SANCTIONED' : (khata > 0 ? 'PARTIAL' : 'PAID'),
-      totalProfit: discountedBreakdowns.reduce((sum, breakdown, index) => sum + breakdown.taxable - (Number(invoiceToEdit.items[index].buyPrice) || 0) * Number(invoiceToEdit.items[index].qty), 0)
+      totalProfit: discountedBreakdowns.reduce((sum, breakdown, index) => sum + breakdown.taxable - getInvoiceItemProfitCost(invoiceToEdit.items[index]), 0)
     };
 
     const previousInvoice = invoices.find(inv => inv.invoiceNo === updatedInvoice.invoiceNo) || invoiceToEdit;
@@ -1901,6 +1916,19 @@ export default function PosBilling({
                   ₹{grandTotal.toLocaleString()}
                 </span>
               </div>
+              {role === 'admin' && cart.length > 0 && (
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', marginTop: '0.45rem', padding: '0.4rem 0.65rem', borderRadius: '7px', background: 'var(--status-green-bg)', color: 'var(--status-green)', fontSize: '0.76rem' }}>
+                  <div>
+                    <strong>Estimated gross profit</strong>
+                    <span style={{ display: 'block', fontSize: '0.68rem', color: 'var(--text-secondary)' }}>
+                      {totalCostCoverage ? `${profitMarginPercent.toFixed(1)}% of sales before GST` : 'Some item purchase costs are missing'}
+                    </span>
+                  </div>
+                  <strong style={{ fontFamily: 'var(--font-mono)', whiteSpace: 'nowrap' }}>
+                    {totalCostCoverage ? `${totalProfit < 0 ? '-' : ''}₹${Math.abs(totalProfit).toLocaleString('en-IN', { maximumFractionDigits: 2 })}` : 'Incomplete'}
+                  </strong>
+                </div>
+              )}
             </div>
 
             {/* Unified payment entry point */}
