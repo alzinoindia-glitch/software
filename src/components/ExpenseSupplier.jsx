@@ -14,7 +14,7 @@ import {
   ChevronDown,
   X
 } from 'lucide-react';
-import { isImeiTrackedCategory } from '../utils/customTaxonomy';
+import { getAvailableCategories, isImeiTrackedCategory, saveCustomCategory } from '../utils/customTaxonomy';
 import { getSupplierBillDocument, saveSupplierBillDocument } from '../utils/supplierBillStore';
 import { getPurchaseCostBreakdown, getSalePriceBreakdown } from '../utils/gstPricing';
 import { countUniqueSupplierBills, getNetSupplierAllocations } from '../utils/supplierAccounting';
@@ -23,7 +23,10 @@ import { findMatchingInventoryVariant } from '../utils/inventoryVariantMatch';
 import { parseSupplierOcrRows, parseSupplierPdfPages, supplierPdfOcrWordsToItems } from '../utils/supplierPdfParser';
 import { getSupplierLineIdentifiers, normalizeSupplierLineIdentifiers, parseSupplierIdentifierList, validateSupplierLineIdentifiers } from '../utils/supplierIdentifiers';
 
-const newInwardLine = () => ({ id: `LINE-${Date.now()}-${Math.random()}`, productId: '', quantity: '1', unitCost: '', unitCostIncludesGst: null, sellPrice: '', sellPriceIncludesGst: true, billGstRate: null, isNewProduct: false, newProductName: '', newProductCategory: '', newProductBrand: '', newProductHsn: '', newProductMrp: '', newProductGstRate: '', identifiers: [], imei1Values: [], imei2Values: [] });
+const newInwardLine = () => ({ id: `LINE-${Date.now()}-${Math.random()}`, productId: '', quantity: '1', unitCost: '', unitCostIncludesGst: null, sellPrice: '', sellPriceIncludesGst: true, billGstRate: null, isNewProduct: false, newProductName: '', newProductCategory: '', newProductCategoryCustom: '', newProductBrand: '', newProductHsn: '', newProductMrp: '', newProductGstRate: '', identifiers: [], imei1Values: [], imei2Values: [] });
+const getSupplierDraftCategory = line => line?.newProductCategory === '__add_custom__'
+  ? String(line?.newProductCategoryCustom || '').trim()
+  : String(line?.newProductCategory || '').trim();
 const productGstRate = product => Math.max(0, Number(product?.gstRate ?? (product?.isGst ? 18 : 0)) || 0);
 const normalizedHeader = value => String(value || '').toLowerCase().replace(/[^a-z0-9]/g, '');
 const getCell = (row, ...names) => {
@@ -489,7 +492,7 @@ export default function ExpenseSupplier({
       const proposedProduct = {
         id: line.productId || `PROD-SUPP-${Date.now()}-${index}`,
         name: String(line.newProductName || line.importedName || '').trim(),
-        category: String(line.newProductCategory || '').trim(),
+        category: getSupplierDraftCategory(line),
         brand: String(line.newProductBrand || '').trim() || 'General',
         hsn: String(line.newProductHsn || line.importedHsn || '').trim(),
         model: String(line.newProductModel || '').trim(),
@@ -510,7 +513,7 @@ export default function ExpenseSupplier({
       if (matchedProduct) return { ...normalizeSupplierLineIdentifiers(line, isImeiTrackedCategory(matchedProduct.category)), productId: matchedProduct.id, isNewProduct: false, quantity, unitCost, product: matchedProduct };
       return { ...normalizeSupplierLineIdentifiers(line, isImeiTrackedCategory(proposedProduct.category)), productId: proposedProduct.id, quantity, unitCost, product: proposedProduct };
     });
-    if (validLines.some(line => !line.product || (line.isNewProduct && (!line.product.name || !line.product.category)) || !Number.isInteger(line.quantity) || line.quantity < 1 || !Number.isFinite(line.unitCost) || line.unitCost <= 0)) {
+    if (validLines.some(line => !line.product || (line.isNewProduct && (!line.product.name || !getSupplierDraftCategory(line))) || !Number.isInteger(line.quantity) || line.quantity < 1 || !Number.isFinite(line.unitCost) || line.unitCost <= 0)) {
       alert('Choose an inventory product or enter a name and category for each new product, then enter a valid quantity and unit cost.');
       return;
     }
@@ -522,6 +525,7 @@ export default function ExpenseSupplier({
       alert('Choose whether GST is already included in each purchase cost before adding the bill.');
       return;
     }
+    validLines.filter(line => line.isNewProduct).forEach(line => saveCustomCategory(line.product.category));
     if (validLines.some(line => line.identifiers.length > line.quantity || line.imei1Values.length > line.quantity || line.imei2Values.length > line.quantity)) {
       alert('A bill line has more identifiers than received units. Check the spreadsheet quantity and serial/IMEI columns.');
       return;
@@ -866,6 +870,10 @@ export default function ExpenseSupplier({
   };
   const visibleSuppliers = suppliers.filter(supplier => [supplier.name, supplier.contactPerson, supplier.phone, supplier.city, supplier.gstin]
     .some(value => String(value || '').toLowerCase().includes(supplierSearch.trim().toLowerCase())));
+  const supplierCategoryOptions = [...new Set([
+    ...getAvailableCategories(inventory),
+    ...inwardItems.map(line => line.newProductCategory).filter(category => category && category !== '__add_custom__')
+  ])].sort((a, b) => a.localeCompare(b));
   const getSupplierLinkedStock = supplierId => inventory.reduce((sum, product) => {
     const sourcedUnits = (product.units || []).filter(unit => String(unit.supplierId || '') === String(supplierId)).length;
     if (sourcedUnits) return sum + sourcedUnits;
@@ -1525,11 +1533,21 @@ export default function ExpenseSupplier({
                       }} style={{ marginTop: 4, padding: '0.25rem 0.45rem', fontSize: '0.68rem' }}>＋ Add a new product</button>}
                       {line.isNewProduct && <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2,minmax(0,1fr))', gap: 6, marginTop: 6 }}>
                         {!line.importedName && <input className="input-field" value={line.newProductName} onChange={event => updateInwardLine(line.id, { newProductName: event.target.value })} placeholder="Product name *" required aria-label={`New product ${index + 1} name`} />}
-                        <input className="input-field" value={line.newProductCategory} onChange={event => updateInwardLine(line.id, { newProductCategory: event.target.value })} placeholder="Category * (e.g. Accessories)" required aria-label={`New product ${index + 1} category`} />
+                        <select className="input-field" value={line.newProductCategory} onChange={event => updateInwardLine(line.id, { newProductCategory: event.target.value, newProductCategoryCustom: '' })} required aria-label={`New product ${index + 1} category`}>
+                          <option value="">Choose category *</option>
+                          {supplierCategoryOptions.map(category => <option key={category} value={category}>{category}</option>)}
+                          <option value="__add_custom__">Other · Add new category</option>
+                        </select>
+                        {line.newProductCategory === '__add_custom__' && <input className="input-field" value={line.newProductCategoryCustom || ''} onChange={event => updateInwardLine(line.id, { newProductCategoryCustom: event.target.value })} onBlur={event => {
+                          const category = event.target.value.trim();
+                          if (!category) return;
+                          saveCustomCategory(category);
+                          updateInwardLine(line.id, { newProductCategory: category, newProductCategoryCustom: '' });
+                        }} onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); event.currentTarget.blur(); } }} placeholder="Type new category name *" required aria-label={`New category name for product ${index + 1}`} />}
                         <input className="input-field" value={line.newProductBrand} onChange={event => updateInwardLine(line.id, { newProductBrand: event.target.value })} placeholder="Brand (optional)" aria-label={`New product ${index + 1} brand`} />
                         <input className="input-field" type="text" inputMode="numeric" maxLength={8} value={line.newProductHsn || ''} onChange={event => updateInwardLine(line.id, { newProductHsn: event.target.value.replace(/\D/g, '').slice(0, 8) })} placeholder="HSN code (optional)" aria-label={`New product ${index + 1} HSN code`} />
                         <select className="input-field" value={line.newProductGstRate} onChange={event => updateInwardLine(line.id, { newProductGstRate: event.target.value })} aria-label={`New product ${index + 1} GST rate`} required><option value="">Choose GST rate *</option><option value="0">Non-GST</option><option value="5">5% GST</option><option value="12">12% GST</option><option value="18">18% GST</option><option value="28">28% GST</option></select>
-                        <SupplierIdentifierSlots line={line} index={index} category={line.newProductCategory} updateInwardLine={updateInwardLine} />
+                        <SupplierIdentifierSlots line={line} index={index} category={getSupplierDraftCategory(line)} updateInwardLine={updateInwardLine} />
                       </div>}
                       {line.productId && !line.isNewProduct && (() => {
                         const product = inventory.find(item => String(item.id) === String(line.productId));
