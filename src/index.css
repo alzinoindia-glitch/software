@@ -30,21 +30,21 @@
 
 /* Base Light Theme (Default: Tailored Emerald & Warm Off-White) */
 body.theme-cream {
-  --bg-main: #F8F7F1;
-  --surface-primary: #FEFDFA;
-  --surface-card: #FEFDFA;
+  --bg-main: #F7F2E7;
+  --surface-primary: #FFFCF4;
+  --surface-card: #FFFEF9;
   --surface-card-hover: #FFFFFF;
-  --border-color: #D2DED8;
+  --border-color: #E2D8C4;
   --border-accent: #0C5B43;
-  --text-primary: #152620;
-  --text-secondary: #63756E;
-  --text-muted: #63756E;
+  --text-primary: #20291F;
+  --text-secondary: #697064;
+  --text-muted: #697064;
   --accent-primary: #0C5B43;
   --accent-primary-hover: #084331;
   --accent-contrast: #FFFFFF;
   --badge-bg: #E1EEE5;
   --badge-text: #0C5B43;
-  --grid-dots: rgba(12, 91, 67, 0.05);
+  --grid-dots: rgba(138, 111, 51, 0.055);
 
   --color-danger: #D33F3C;
   --color-danger-bg: #FFEAE6;
@@ -119,11 +119,20 @@ header {
   width: 100% !important;
   max-width: 100% !important;
   box-sizing: border-box !important;
-  padding: 0.45rem 1.25rem;
+  min-height: 66px;
+  padding: 0.7rem 1.5rem;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 0.5rem;
+  gap: 0.8rem;
+}
+
+@media (max-width: 640px) {
+  .header-content-inner {
+    min-height: 58px;
+    padding: 0.55rem 0.75rem;
+    gap: 0.45rem;
+  }
 }
 
 /* Typography Helpers */

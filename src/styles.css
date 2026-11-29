@@ -19,17 +19,17 @@
   --color-primary-hover: oklch(0.36 0.08 165);    /* #084331 */
 
   /* Page Background & Containers */
-  --color-page-bg: oklch(0.975 0.008 95);         /* #F8F7F1 - Warm off-white workspace */
-  --color-card: oklch(0.995 0.004 95);            /* #FEFDFA - Panels, table containers */
-  --color-secondary-fill: oklch(0.935 0.02 155);   /* #E1EEE5 - Soft green-tinted backgrounds */
-  --color-accent-highlight: oklch(0.935 0.05 105); /* #F0EDC5 - Warm yellow-cream highlights */
+  --color-page-bg: #F7F2E7;
+  --color-card: #FFFEF9;
+  --color-secondary-fill: #F0EADB;
+  --color-accent-highlight: #F5EBCB;
 
   /* Body & Secondary Text */
-  --color-body-text: oklch(0.24 0.025 165);       /* #152620 - Headings and content */
-  --color-secondary-text: oklch(0.53 0.025 165);  /* #63756E - Muted labels, hints */
+  --color-body-text: #20291F;
+  --color-secondary-text: #697064;
 
   /* Borders */
-  --color-border: oklch(0.89 0.015 165);          /* #D2DED8 - Card and input outlines */
+  --color-border: #E2D8C4;
 
   /* Danger / Delete */
   --color-danger: oklch(0.55 0.18 25);            /* #D33F3C - Destructive buttons, alerts */
@@ -100,4 +100,76 @@
   background-color: var(--status-red-bg, #FFEAE6) !important;
   color: var(--status-red-text, #C04639) !important;
   border: 1px solid rgba(192, 70, 57, 0.25) !important;
+}
+
+/* Warm ivory surface system shared across the admin workspace and storefront. */
+body.theme-cream {
+  background-color: #F7F2E7;
+  background-image:
+    radial-gradient(ellipse at 12% 0%, rgba(255, 250, 230, 0.82), transparent 34rem),
+    radial-gradient(var(--grid-dots) 1px, transparent 1px);
+  background-size: auto, 24px 24px;
+}
+
+body.theme-cream .illoca-card,
+body.theme-cream .app-module-container > section,
+body.theme-cream .app-module-container > div > .illoca-card {
+  box-shadow: 0 5px 18px rgba(103, 83, 36, 0.045);
+}
+
+body.theme-cream header.no-print {
+  box-shadow: 0 5px 22px rgba(11, 37, 29, 0.13), 0 1px 0 rgba(255, 248, 219, 0.12);
+}
+
+.storefront-root {
+  background-color: #F7F2E7 !important;
+  color: #20291F !important;
+  background-image: radial-gradient(ellipse at 50% 0%, rgba(255, 252, 241, 0.9), transparent 40rem) !important;
+}
+
+.storefront-root > header {
+  background: rgba(255, 252, 244, 0.97) !important;
+  border-bottom: 1px solid #E5DCCB !important;
+  box-shadow: 0 6px 24px rgba(103, 83, 36, 0.1) !important;
+}
+
+.storefront-header-main-bar {
+  min-height: 82px;
+  padding: 1rem 1.25rem !important;
+}
+
+.storefront-search-bar input {
+  background-color: #F5F0E5 !important;
+  border-color: #E3D9C6 !important;
+  box-shadow: inset 0 1px 2px rgba(92, 76, 43, 0.04);
+}
+
+.storefront-catalog-section {
+  background-color: #F1EBDD !important;
+  box-shadow: 0 10px 30px rgba(103, 83, 36, 0.07);
+}
+
+.storefront-card {
+  background: #FFFEFA !important;
+  border-color: #E8DFCE !important;
+  box-shadow: 0 5px 16px rgba(76, 65, 43, 0.075) !important;
+  transition: transform 180ms ease, box-shadow 180ms ease, border-color 180ms ease !important;
+}
+
+.storefront-card:hover {
+  transform: translateY(-3px);
+  border-color: #C8B990 !important;
+  box-shadow: 0 11px 25px rgba(76, 65, 43, 0.12) !important;
+}
+
+.storefront-footer {
+  background-color: #FFFCF4 !important;
+  border-top-color: #E7DDCB !important;
+}
+
+@media (max-width: 768px) {
+  .storefront-header-main-bar {
+    min-height: 0;
+    padding: 0.8rem 0.75rem !important;
+  }
 }
