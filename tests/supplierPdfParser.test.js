@@ -40,10 +40,24 @@ test('extracts product rows from a variable supplier table with wrapped descript
     quantity: 2,
     unitCost: 118,
     gstRate: 18,
-    unitCostIncludesGst: true
+    unitCostIncludesGst: true,
+    identifiers: [],
+    imei1Values: [],
+    imei2Values: []
   });
   assert.equal(result.lines[1].name, 'USB-C Cable 1m');
   assert.equal(result.lines[1].quantity, 1);
+});
+
+test('imports IMEI and serial columns when they are printed on a supplier PDF', () => {
+  const result = parseSupplierPdfItems([
+    textItem('Description', 40, 710), textItem('Serial Number', 250, 710), textItem('Qty', 400, 710), textItem('Rate', 500, 710), textItem('Amount', 600, 710),
+    textItem('Sony TV Model X', 40, 680), textItem('SN-001', 250, 680), textItem('5', 400, 680), textItem('100', 500, 680), textItem('500', 600, 680),
+    textItem('SN-002', 250, 670), textItem('SN-003', 250, 660), textItem('Subtotal', 500, 630)
+  ]);
+  assert.equal(result.lines.length, 1);
+  assert.deepEqual(result.lines[0].identifiers, ['SN-001', 'SN-002', 'SN-003']);
+  assert.equal(result.lines[0].quantity, 5);
 });
 
 test('recognizes alternate header wording and GST-exclusive invoices', () => {
