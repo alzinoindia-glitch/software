@@ -798,7 +798,7 @@ export default function CustomerStorefront({
               onClick={() => { setSelectedCategory('all'); setSearchTerm(''); }}
               style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', cursor: 'pointer' }}
             >
-              <AlzinoLogo height={34} textColor="#0C5B43" swooshColor="#EAB308" />
+              <AlzinoLogo height={34} markScale={1.22} wordmarkScale={0.96} textColor="#0C5B43" swooshColor="#EAB308" />
             </div>
             <div className="storefront-mobile-contact-actions" aria-label="Contact ALZINO">
               <a
@@ -2194,7 +2194,7 @@ export default function CustomerStorefront({
           borderBottom: '1px solid #F3F4F6'
         }}>
           <div className="storefront-footer-identity">
-            <AlzinoLogo height={32} textColor="#0C5B43" swooshColor="#EAB308" />
+            <AlzinoLogo height={32} markScale={1.22} wordmarkScale={0.96} textColor="#0C5B43" swooshColor="#EAB308" />
             <div className="storefront-footer-business-info">
               <div style={{ fontSize: '0.88rem', fontWeight: 700, color: '#1F2937' }}>
                 Official Sales, Service & Accessories
