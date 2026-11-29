@@ -817,6 +817,37 @@ input, select, textarea {
   gap: 1rem;
 }
 
+.repair-job-card { gap: 0.6rem; }
+.repair-card-details {
+  margin: 0.35rem 0;
+  color: var(--text-secondary);
+  font-size: 0.72rem;
+}
+.repair-card-details summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  cursor: pointer;
+  color: var(--text-muted);
+  list-style: none;
+}
+.repair-card-details summary::-webkit-details-marker { display: none; }
+.repair-card-details > span {
+  display: block;
+  margin: 0.3rem 0 0 1rem;
+  overflow-wrap: anywhere;
+}
+.repair-issue-more {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.15rem 0.45rem;
+  border-radius: 4px;
+  background: var(--surface-secondary, var(--border-color));
+  color: var(--text-secondary);
+  font-size: 0.68rem;
+  font-weight: 700;
+}
+
 /* Mobile Bottom Navigation Bar */
 .mobile-bottom-nav {
   display: none;
