@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseSupplierPdfItems, parseSupplierPdfPages, supplierPdfOcrWordsToItems } from '../src/utils/supplierPdfParser.js';
+import { parseSupplierOcrRows, parseSupplierPdfItems, parseSupplierPdfPages, supplierPdfOcrWordsToItems } from '../src/utils/supplierPdfParser.js';
 
 const textItem = (str, x, y) => ({ str, transform: [1, 0, 0, 1, x, y] });
 
@@ -129,4 +129,24 @@ test('maps OCR canvas word bounds into PDF text-item coordinates', () => {
   assert.equal(item.str, 'Camera');
   assert.equal(item.transform[4], 40);
   assert.equal(item.transform[5], 340);
+});
+
+
+test('recovers product rows from OCR when an invoice table header is unreadable', () => {
+  const ocrPage = [
+    textItem('CROMPTON', 40, 680), textItem('CF', 110, 680), textItem('SEA', 135, 680), textItem('WIND', 165, 680),
+    textItem('8', 320, 680), textItem('1211.86', 410, 680), textItem('11439.96', 590, 680),
+    textItem('43', 40, 650), textItem('LED', 60, 650), textItem('TV', 88, 650), textItem('MASQITOBAT/30', 112, 650),
+    textItem('1', 320, 650), textItem('5593.22', 410, 650), textItem('6600', 590, 650),
+    textItem('Grand Total', 40, 610), textItem('18039.96', 590, 610)
+  ];
+  const result = parseSupplierOcrRows([ocrPage]);
+  assert.equal(result.length, 2);
+  assert.equal(result[0].name, 'CROMPTON CF SEA WIND');
+  assert.equal(result[0].quantity, 8);
+  assert.equal(result[0].unitCost, 1430);
+  assert.equal(result[1].name, '43 LED TV MASQITOBAT/30');
+  assert.equal(result[1].quantity, 1);
+  assert.equal(result[1].unitCost, 6600);
+  assert.equal(result[1].extractionConfidence, 'review');
 });
