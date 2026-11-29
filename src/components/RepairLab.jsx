@@ -857,7 +857,7 @@ export default function RepairLab({
           return (
             <div 
               key={job.recordId || `${job.jobId}-${jobIndex}`}
-              className="illoca-card repair-job-card" 
+              className="illoca-card repair-job-card"
               style={{ 
                 padding: '0.85rem',
                 display: 'flex',
@@ -917,31 +917,52 @@ export default function RepairLab({
                   </div>
                 </div>
 
-                {/* Compact repair details; sensitive or long text stays collapsed. */}
+                {/* Device & Customer Info */}
                 <div style={{ marginBottom: '0.45rem' }}>
                   <h4 style={{ fontSize: '0.98rem', marginBottom: '0.2rem', fontWeight: 800 }}>
-                    {job.deviceModel}{job.color ? ' (' + job.color + ')' : ''}
+                    {job.deviceModel} {job.color ? `(${job.color})` : ''}
                   </h4>
                   <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
-                    <strong style={{ color: 'var(--text-primary)' }}>{job.customerName}</strong>{job.customerMobile ? ' · ' + job.customerMobile : ''}
+                    <strong style={{ color: 'var(--text-primary)' }}>{job.customerName}</strong>{job.customerMobile ? ` · ${job.customerMobile}` : ''}
                   </div>
                   <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>
-                    {job.date}{job.technician ? ' · ' + job.technician : ''}
+                    {job.date}{job.technician ? ` · ${job.technician}` : ''}
                   </div>
                 </div>
-                {job.screenLock && <details style={{ margin: '0.35rem 0', color: 'var(--text-secondary)', fontSize: '0.72rem' }}><summary style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem', cursor: 'pointer', color: 'var(--text-muted)' }}><Lock size={12} aria-hidden="true" /> Device lock</summary><span style={{ display: 'block', margin: '0.3rem 0 0 1rem' }}>{job.screenLock}</span></details>}
+
+                {/* Lock info */}
+                {job.screenLock && (
+                  <details className="repair-card-details"><summary><Lock size={12} aria-hidden="true" /> Device lock</summary><span>{job.screenLock}</span></details>
+                )}
+
+                {/* Issues Badges */}
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.3rem', marginBottom: '0.45rem' }}>
-                  {job.issues.slice(0, 2).map((iss, i) => <span key={i} style={{ fontSize: '0.72rem', padding: '0.15rem 0.45rem', borderRadius: '3px', background: 'var(--border-color)', color: 'var(--text-primary)' }}>{iss}</span>)}
-                  {job.issues.length > 2 && <span style={{ padding: '0.15rem 0.45rem', borderRadius: '4px', background: 'var(--border-color)', color: 'var(--text-secondary)', fontSize: '0.68rem', fontWeight: 700 }}>+{job.issues.length - 2}</span>}
+                  {job.issues.slice(0, 2).map((iss, i) => (
+                    <span key={i} style={{
+                      fontSize: '0.72rem',
+                      padding: '0.15rem 0.45rem',
+                      borderRadius: '3px',
+                      background: 'var(--border-color)',
+                      color: 'var(--text-primary)',
+                    }}>
+                      {iss}
+                    </span>
+                  ))}
+                  {job.issues.length > 2 && <span className="repair-issue-more">+{job.issues.length - 2}</span>}
                 </div>
-                {job.technicianNotes && <details style={{ margin: '0.35rem 0', color: 'var(--text-secondary)', fontSize: '0.72rem' }}><summary style={{ cursor: 'pointer', color: 'var(--text-muted)' }}>Technician note</summary><span style={{ display: 'block', margin: '0.3rem 0 0 1rem' }}>{job.technicianNotes}</span></details>}
+
+                {/* Notes */}
+                {job.technicianNotes && (
+                  <details className="repair-card-details"><summary>Technician note</summary><span>{job.technicianNotes}</span></details>
+                )}
               </div>
+
               {/* Financial & Actions */}
               <div style={{ borderTop: '1px solid var(--border-color)', paddingTop: '0.75rem' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem', flexWrap: 'wrap', gap: '0.35rem' }}>
                   <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '0.35rem' }}>
                     {isBilled ? (
-                      <span style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>Bill ₹{Number(linkedInvoice.grandTotal || linkedInvoice.total || job.billedAt || 0).toLocaleString('en-IN')}</span>
+                      <span style={{ fontSize: '0.74rem', color: 'var(--text-secondary)' }}>Bill ₹{Number(linkedInvoice.grandTotal || linkedInvoice.total || job.billedAt || 0).toLocaleString('en-IN')}</span>
                     ) : job.costInformedAfterChecking ? (
                       <button
                         type="button"
@@ -966,7 +987,7 @@ export default function RepairLab({
                     ) : (
                       <span style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>Est: ₹{job.estimatedCost}</span>
                     )}
-                    <span style={{ fontSize: '0.75rem', color: 'var(--status-green)' }}>Paid ₹{Number(linkedInvoice?.paidAmount ?? job.advancePaid) || 0}</span>
+                    <span style={{ fontSize: '0.74rem', color: 'var(--status-green)' }}>Paid ₹{Number(linkedInvoice?.paidAmount ?? job.advancePaid) || 0}</span>
                   </div>
                   <div>
                     <span style={{ 
@@ -985,7 +1006,7 @@ export default function RepairLab({
                 {/* Action Buttons Row with Generate Bill */}
                 <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
                   {role === 'admin' && (
-                    <button type="button" onClick={() => openRepairEdit(job)} className="btn-outline" style={{ padding: '0.4rem 0.65rem', fontSize: '0.78rem' }}>
+                    <button type="button" onClick={() => openRepairEdit(job)} className="btn-outline" style={{ padding: '0.4rem 0.65rem', fontSize: '0.75rem' }}>
                       Edit
                     </button>
                   )}
