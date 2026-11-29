@@ -152,6 +152,32 @@ export function parseSupplierPdfItems(items, inheritedColumns = null) {
   return { hasSelectableText, invoiceNumber, invoiceDate, includesGst, columns: header.columns, lines: rows };
 }
 
+const extractInvoiceSupplier = pages => {
+  const firstPage = (pages || []).find(page => (page || []).some(item => textOf(item))) || [];
+  const rows = groupByBaseline(firstPage).map(row => row.items.map(textOf).join(' ').replace(/\s+/g, ' ').trim()).filter(Boolean);
+  if (!rows.length) return null;
+
+  const buyerIndex = rows.findIndex(row => /\b(bill(?:ed)?\s+to|ship(?:ped)?\s+to|details\s+of\s+(?:receiver|buyer)|buyer\s+details|consignee)\b/i.test(row));
+  const sellerRows = rows.slice(0, buyerIndex > 0 ? buyerIndex : Math.min(rows.length, 24));
+  const gstinPattern = /\b\d{2}[A-Z]{5}\d{4}[A-Z]\d[A-Z0-9]Z[A-Z0-9]\b/i;
+  const gstinRowIndex = sellerRows.findIndex(row => /\b(gstin|gst\s*in|gst\s*no)\b/i.test(row) && gstinPattern.test(row));
+  const gstin = gstinRowIndex >= 0 ? sellerRows[gstinRowIndex].match(gstinPattern)?.[0]?.toUpperCase() || '' : '';
+  const explicitSeller = sellerRows.map(row => row.match(/\b(?:seller|supplier|vendor|sold\s+by|bill\s+from)\s*[:\-]\s*(.{3,})/i)?.[1]?.trim()).find(Boolean) || '';
+  const ignoredName = /\b(tax\s+invoice|invoice\s+(?:no|number|date)|original\s+for|duplicate\s+for|gstin|gst\s*in|phone|mobile|email|address|state\s+code|place\s+of\s+supply|bill(?:ed)?\s+to|ship(?:ped)?\s+to|buyer|receiver|consignee|customer|total|page\s+\d+)\b/i;
+  const gstContext = gstinRowIndex >= 0 ? sellerRows.slice(Math.max(0, gstinRowIndex - 5), gstinRowIndex + 1).reverse() : [];
+  const namedRows = sellerRows.filter(row => /[a-z]{3}/i.test(row) && !ignoredName.test(row) && !/\b\d{6,}\b/.test(row) && row.length <= 90);
+  const validName = row => /[a-z]{3}/i.test(row) && !ignoredName.test(row) && !/^alzino\b/i.test(row) && !/\b\d{6,}\b/.test(row) && !/\b\d{1,2}[-/][a-z]{3,9}[-/]?\d{2,4}\b/i.test(row) && row.length <= 90;
+  const name = explicitSeller || gstContext.find(validName) || namedRows.find(row => validName(row) && row.split(/\s+/).length >= 2) || '';
+  const sellerText = sellerRows.join(' ');
+  const phoneMatch = sellerText.match(/(?:\+?91[\s-]?)?([6-9]\d{9})\b/);
+  const phone = phoneMatch?.[1] || '';
+  const knownCities = ['Hyderabad', 'Bodhan', 'Nizamabad', 'Secunderabad', 'Warangal', 'Karimnagar', 'Mumbai', 'Pune', 'Bengaluru', 'Chennai', 'Delhi', 'Vijayawada', 'Guntur', 'Visakhapatnam', 'Kolkata', 'Ahmedabad', 'Jaipur', 'Koti'];
+  const city = knownCities.find(candidate => new RegExp(`\\b${candidate}\\b`, 'i').test(sellerText)) || '';
+  const hasSupplierIdentity = Boolean(gstin || (name && !/^alzino\b/i.test(name)));
+  if (!hasSupplierIdentity) return null;
+  return { name: name.replace(/\s+/g, ' ').trim(), gstin, phone, city };
+};
+
 export function parseSupplierPdfPages(pages) {
   let columns = null;
   const results = (pages || []).map(items => {
@@ -164,6 +190,7 @@ export function parseSupplierPdfPages(pages) {
     invoiceNumber: results.find(result => result.invoiceNumber)?.invoiceNumber || '',
     invoiceDate: results.find(result => result.invoiceDate)?.invoiceDate || '',
     includesGst: results.find(result => result.includesGst != null)?.includesGst ?? null,
+    supplier: extractInvoiceSupplier(pages),
     lines: results.flatMap(result => result.lines)
   };
 }
