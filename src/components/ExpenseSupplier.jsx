@@ -47,6 +47,25 @@ const inferSupplierProductCategory = (name, inventory = []) => {
   if (/\b(charger|cable|earbud|earphone|headphone|power bank|adapter)\b/.test(value)) return matchingCategory(/accessor/i) || 'Accessories';
   return matchingCategory(/accessor/i) || 'General';
 };
+const SupplierIdentifierSlots = ({ line, index, category, updateInwardLine }) => {
+  const count = Math.max(1, Number.parseInt(line.quantity, 10) || 1);
+  const mobile = isImeiTrackedCategory(category);
+  const groups = mobile
+    ? [{ key: 'imei1Values', label: 'IMEI 1' }, { key: 'imei2Values', label: 'IMEI 2 (if present)' }]
+    : [{ key: 'identifiers', label: 'Serial number' }];
+  return <div style={{ gridColumn: '1 / -1', display: 'grid', gridTemplateColumns: `repeat(auto-fit, minmax(min(100%, 205px), 1fr))`, gap: 8, marginTop: 5 }}>
+    {groups.map(group => <fieldset key={group.key} style={{ minWidth: 0, margin: 0, padding: '0.45rem 0.55rem 0.55rem', border: '1px solid var(--border-color)', borderRadius: 8 }}>
+      <legend style={{ padding: '0 0.2rem', fontSize: '0.68rem', fontWeight: 700 }}>{group.label} · {count} {count === 1 ? 'unit' : 'units'}</legend>
+      <div style={{ display: 'grid', gap: 5 }}>
+        {Array.from({ length: count }, (_, slot) => <input key={slot} className="input-field" value={(line[group.key] || [])[slot] || ''} onChange={event => {
+          const values = [...(line[group.key] || [])];
+          values[slot] = event.target.value;
+          updateInwardLine(line.id, { [group.key]: values });
+        }} placeholder={`${group.label} for unit ${slot + 1}`} aria-label={`${group.label} for product ${index + 1}, unit ${slot + 1}`} />)}
+      </div>
+    </fieldset>)}
+  </div>;
+};
 const inferGstInclusionFromRow = row => {
   const entries = Object.entries(row || {}).map(([key, value]) => [normalizedHeader(key), value]);
   const explicitFlag = entries.find(([key]) => ['gstincluded', 'taxincluded', 'priceincludesgst', 'unitcostincludesgst', 'costincludesgst'].includes(key));
@@ -1438,9 +1457,10 @@ export default function ExpenseSupplier({
                 {inwardItems.map((line, index) => (
                   <div key={line.id} className="illoca-card supplier-inward-line" style={{ padding: '0.7rem', display: 'grid', gridTemplateColumns: 'minmax(280px, 2fr) minmax(90px, 0.6fr) minmax(180px, 1.1fr) minmax(160px, 0.9fr) auto', gap: '0.5rem', alignItems: 'end' }}>
                     <div style={{ position: 'relative', minWidth: 0 }}>
-                      <label style={{ fontSize: '0.7rem', fontWeight: 600 }}>Search inventory product {index + 1} *</label>
+                      <label style={{ fontSize: '0.7rem', fontWeight: 600 }}>{line.isNewProduct && line.importedName ? `Product name ${index + 1} *` : `Search inventory product ${index + 1} *`}</label>
                       {(() => {
                         const selectedProduct = inventory.find(product => String(product.id) === String(line.productId));
+                        if (line.isNewProduct && line.importedName) return <input className="input-field" required value={line.newProductName || ''} onChange={event => updateInwardLine(line.id, { newProductName: event.target.value })} aria-label={`Product name ${index + 1}`} />;
                         const query = supplierProductSearch[line.id] ?? '';
                         const searchText = query.trim().toLowerCase();
                         const matchingProducts = inventory.filter(product => {
@@ -1503,31 +1523,19 @@ export default function ExpenseSupplier({
                         updateInwardLine(line.id, { productId: `NEW-${line.id}`, isNewProduct: true, sellPriceIncludesGst: true });
                         setSupplierProductSearch(previous => ({ ...previous, [line.id]: '' }));
                       }} style={{ marginTop: 4, padding: '0.25rem 0.45rem', fontSize: '0.68rem' }}>＋ Add a new product</button>}
-                      {line.importedName && <div style={{ fontSize: '0.64rem', color: 'var(--text-secondary)', marginTop: 3 }}>From invoice: {line.importedName}{line.importedHsn ? ` · HSN ${line.importedHsn}` : ''}</div>}
                       {line.isNewProduct && <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2,minmax(0,1fr))', gap: 6, marginTop: 6 }}>
-                        <input className="input-field" value={line.newProductName} onChange={event => updateInwardLine(line.id, { newProductName: event.target.value })} placeholder="Product name *" required aria-label={`New product ${index + 1} name`} />
+                        {!line.importedName && <input className="input-field" value={line.newProductName} onChange={event => updateInwardLine(line.id, { newProductName: event.target.value })} placeholder="Product name *" required aria-label={`New product ${index + 1} name`} />}
                         <input className="input-field" value={line.newProductCategory} onChange={event => updateInwardLine(line.id, { newProductCategory: event.target.value })} placeholder="Category * (e.g. Accessories)" required aria-label={`New product ${index + 1} category`} />
                         <input className="input-field" value={line.newProductBrand} onChange={event => updateInwardLine(line.id, { newProductBrand: event.target.value })} placeholder="Brand (optional)" aria-label={`New product ${index + 1} brand`} />
                         <input className="input-field" type="text" inputMode="numeric" maxLength={8} value={line.newProductHsn || ''} onChange={event => updateInwardLine(line.id, { newProductHsn: event.target.value.replace(/\D/g, '').slice(0, 8) })} placeholder="HSN code (optional)" aria-label={`New product ${index + 1} HSN code`} />
                         <select className="input-field" value={line.newProductGstRate} onChange={event => updateInwardLine(line.id, { newProductGstRate: event.target.value })} aria-label={`New product ${index + 1} GST rate`} required><option value="">Choose GST rate *</option><option value="0">Non-GST</option><option value="5">5% GST</option><option value="12">12% GST</option><option value="18">18% GST</option><option value="28">28% GST</option></select>
-                        <textarea className="input-field" value={isImeiTrackedCategory(line.newProductCategory) ? (line.imei1Values.length ? line.imei1Values : line.identifiers).join('\n') : (line.identifiers.length ? line.identifiers : line.imei1Values).join('\n')} onChange={event => {
-                          const values = parseSupplierIdentifierList(event.target.value);
-                          updateInwardLine(line.id, isImeiTrackedCategory(line.newProductCategory) ? { imei1Values: values, identifiers: [] } : { identifiers: values, imei1Values: [] });
-                        }} placeholder={isImeiTrackedCategory(line.newProductCategory) ? 'IMEI 1 per unit, one per line (optional)' : 'Serial numbers, one per line (optional)'} aria-label={`New product ${index + 1} identifiers`} rows={2} style={{ gridColumn: '1 / -1' }} />
+                        <SupplierIdentifierSlots line={line} index={index} category={line.newProductCategory} updateInwardLine={updateInwardLine} />
                       </div>}
                       {line.productId && !line.isNewProduct && (() => {
                         const product = inventory.find(item => String(item.id) === String(line.productId));
                         const mobile = isImeiTrackedCategory(product?.category);
                         return <div style={{ marginTop: 7 }}>
-                          <label style={{ fontSize: '0.68rem', fontWeight: 600, display: 'block' }}>{mobile ? 'IMEI 1 per unit (optional)' : 'Serial number per unit (optional)'}</label>
-                          <textarea className="input-field" value={mobile ? line.imei1Values.join('\n') : line.identifiers.join('\n')} onChange={event => {
-                            const values = parseSupplierIdentifierList(event.target.value);
-                            updateInwardLine(line.id, mobile ? { imei1Values: values } : { identifiers: values });
-                          }} placeholder={mobile ? `Up to ${Number(line.quantity) || 1} IMEIs; leave blank if not listed on bill` : `Up to ${Number(line.quantity) || 1} serial numbers; optional`} aria-label={`${mobile ? 'IMEI' : 'Serial number'} identifiers for product ${index + 1}`} rows={2} />
-                          {mobile && <>
-                            <label style={{ fontSize: '0.68rem', fontWeight: 600, display: 'block', marginTop: 5 }}>IMEI 2 per unit (if present)</label>
-                            <textarea className="input-field" value={line.imei2Values.join('\n')} onChange={event => updateInwardLine(line.id, { imei2Values: parseSupplierIdentifierList(event.target.value) })} placeholder="Optional second IMEI for dual-SIM phones" aria-label={`Second IMEI identifiers for product ${index + 1}`} rows={2} />
-                          </>}
+                          <SupplierIdentifierSlots line={line} index={index} category={product?.category} updateInwardLine={updateInwardLine} />
                         </div>;
                       })()}
                     </div>
