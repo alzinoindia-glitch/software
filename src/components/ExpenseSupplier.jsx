@@ -21,7 +21,7 @@ import { countUniqueSupplierBills, getNetSupplierAllocations } from '../utils/su
 import { applySupplierPayment } from '../utils/supplierPayments';
 import { findMatchingInventoryVariant } from '../utils/inventoryVariantMatch';
 import { parseSupplierPdfPages, supplierPdfOcrWordsToItems } from '../utils/supplierPdfParser';
-import { getSupplierLineIdentifiers, parseSupplierIdentifierList, validateSupplierLineIdentifiers } from '../utils/supplierIdentifiers';
+import { getSupplierLineIdentifiers, normalizeSupplierLineIdentifiers, parseSupplierIdentifierList, validateSupplierLineIdentifiers } from '../utils/supplierIdentifiers';
 
 const newInwardLine = () => ({ id: `LINE-${Date.now()}-${Math.random()}`, productId: '', quantity: '1', unitCost: '', unitCostIncludesGst: null, sellPrice: '', sellPriceIncludesGst: true, billGstRate: null, isNewProduct: false, newProductName: '', newProductCategory: '', newProductBrand: '', newProductHsn: '', newProductMrp: '', newProductGstRate: '', identifiers: [], imei1Values: [], imei2Values: [] });
 const productGstRate = product => Math.max(0, Number(product?.gstRate ?? (product?.isGst ? 18 : 0)) || 0);
@@ -397,8 +397,9 @@ export default function ExpenseSupplier({
         const product = storedProduct && billGstRate !== null
           ? { ...storedProduct, gstRate: billGstRate, isGst: billGstRate > 0, hsn: line.importedHsn || storedProduct.hsn }
           : storedProduct;
+        const identifierFields = normalizeSupplierLineIdentifiers(line, isImeiTrackedCategory(product?.category));
         return {
-          ...line,
+          ...identifierFields,
           quantity,
           unitCost,
           product,
@@ -429,8 +430,8 @@ export default function ExpenseSupplier({
         supplierName: suppliers.find(supplier => String(supplier.id) === String(selectedSupplierId))?.name || ''
       };
       const matchedProduct = findMatchingInventoryVariant(inventory, proposedProduct);
-      if (matchedProduct) return { ...line, productId: matchedProduct.id, isNewProduct: false, quantity, unitCost, product: matchedProduct };
-      return { ...line, productId: proposedProduct.id, quantity, unitCost, product: proposedProduct };
+      if (matchedProduct) return { ...normalizeSupplierLineIdentifiers(line, isImeiTrackedCategory(matchedProduct.category)), productId: matchedProduct.id, isNewProduct: false, quantity, unitCost, product: matchedProduct };
+      return { ...normalizeSupplierLineIdentifiers(line, isImeiTrackedCategory(proposedProduct.category)), productId: proposedProduct.id, quantity, unitCost, product: proposedProduct };
     });
     if (validLines.some(line => !line.product || (line.isNewProduct && (!line.product.name || !line.product.category)) || !Number.isInteger(line.quantity) || line.quantity < 1 || !Number.isFinite(line.unitCost) || line.unitCost <= 0)) {
       alert('Choose an inventory product or enter a name and category for each new product, then enter a valid quantity and unit cost.');
@@ -1435,7 +1436,7 @@ export default function ExpenseSupplier({
                         <input className="input-field" value={line.newProductBrand} onChange={event => updateInwardLine(line.id, { newProductBrand: event.target.value })} placeholder="Brand (optional)" aria-label={`New product ${index + 1} brand`} />
                         <input className="input-field" type="text" inputMode="numeric" maxLength={8} value={line.newProductHsn || ''} onChange={event => updateInwardLine(line.id, { newProductHsn: event.target.value.replace(/\D/g, '').slice(0, 8) })} placeholder="HSN code (optional)" aria-label={`New product ${index + 1} HSN code`} />
                         <select className="input-field" value={line.newProductGstRate} onChange={event => updateInwardLine(line.id, { newProductGstRate: event.target.value })} aria-label={`New product ${index + 1} GST rate`} required><option value="">Choose GST rate *</option><option value="0">Non-GST</option><option value="5">5% GST</option><option value="12">12% GST</option><option value="18">18% GST</option><option value="28">28% GST</option></select>
-                        <textarea className="input-field" value={isImeiTrackedCategory(line.newProductCategory) ? (line.imei1Values.length ? line.imei1Values : line.identifiers).join('\\n') : (line.identifiers.length ? line.identifiers : line.imei1Values).join('\\n')} onChange={event => {
+                        <textarea className="input-field" value={isImeiTrackedCategory(line.newProductCategory) ? (line.imei1Values.length ? line.imei1Values : line.identifiers).join('\n') : (line.identifiers.length ? line.identifiers : line.imei1Values).join('\n')} onChange={event => {
                           const values = parseSupplierIdentifierList(event.target.value);
                           updateInwardLine(line.id, isImeiTrackedCategory(line.newProductCategory) ? { imei1Values: values, identifiers: [] } : { identifiers: values, imei1Values: [] });
                         }} placeholder={isImeiTrackedCategory(line.newProductCategory) ? 'IMEI 1 per unit, one per line (optional)' : 'Serial numbers, one per line (optional)'} aria-label={'New product ' + (index + 1) + ' identifiers'} rows={2} style={{ gridColumn: '1 / -1' }} />
@@ -1445,13 +1446,13 @@ export default function ExpenseSupplier({
                         const mobile = isImeiTrackedCategory(product?.category);
                         return <div style={{ marginTop: 7 }}>
                           <label style={{ fontSize: '0.68rem', fontWeight: 600, display: 'block' }}>{mobile ? 'IMEI 1 per unit (optional)' : 'Serial number per unit (optional)'}</label>
-                          <textarea className="input-field" value={mobile ? line.imei1Values.join('\\n') : line.identifiers.join('\\n')} onChange={event => {
+                          <textarea className="input-field" value={mobile ? line.imei1Values.join('\n') : line.identifiers.join('\n')} onChange={event => {
                             const values = parseSupplierIdentifierList(event.target.value);
                             updateInwardLine(line.id, mobile ? { imei1Values: values } : { identifiers: values });
                           }} placeholder={mobile ? 'Optional IMEI list, one per unit' : 'Optional serial list, one per unit'} aria-label={mobile ? 'Product IMEIs' : 'Product serial numbers'} rows={2} />
                           {mobile && <>
                             <label style={{ fontSize: '0.68rem', fontWeight: 600, display: 'block', marginTop: 5 }}>IMEI 2 per unit (if present)</label>
-                            <textarea className="input-field" value={line.imei2Values.join('\\n')} onChange={event => updateInwardLine(line.id, { imei2Values: parseSupplierIdentifierList(event.target.value) })} placeholder="Optional second IMEI for dual-SIM phones" aria-label="Second IMEI list" rows={2} />
+                            <textarea className="input-field" value={line.imei2Values.join('\n')} onChange={event => updateInwardLine(line.id, { imei2Values: parseSupplierIdentifierList(event.target.value) })} placeholder="Optional second IMEI for dual-SIM phones" aria-label="Second IMEI list" rows={2} />
                           </>}
                         </div>;
                       })()}
