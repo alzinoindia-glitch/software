@@ -49,6 +49,31 @@ test('extracts product rows from a variable supplier table with wrapped descript
   assert.equal(result.lines[1].quantity, 1);
 });
 
+test('imports Uday Samrat style invoice rows with NO\'S quantities and inclusive-tax rates', () => {
+  const result = parseSupplierPdfItems([
+    textItem('Invoice No.', 490, 540), textItem('E-INV/1005/26-27', 490, 526),
+    textItem('Dated', 625, 540), textItem('14-Nov-26', 625, 526),
+    textItem('Sl', 61, 445), textItem('No.', 61, 435), textItem('Description of Goods', 95, 445),
+    textItem('GST', 198, 445), textItem('Rate', 199, 436), textItem('Quantity', 227, 445),
+    textItem('Rate', 278, 445), textItem('(Incl. of Tax)', 268, 436), textItem('Rate', 321, 445),
+    textItem('per', 356, 445), textItem('Disc. %', 374, 445), textItem('Disc Amt', 403, 445), textItem('Amount', 451, 445),
+    textItem('1', 63, 421), textItem('WPL 73641/42 REF 215', 73, 421), textItem('R 5S INV ENCHANT Y', 73, 411),
+    textItem('18 %', 199, 421), textItem("2 NO'S", 231, 421), textItem('16,500.00', 268, 421),
+    textItem('13,983.05', 312, 421), textItem("NO'S", 355, 421), textItem('27,966.10', 451, 421),
+    textItem('CGST OUTPUT', 119, 383), textItem('2,516.95', 457, 383),
+    textItem('SGST OUTPUT', 120, 374), textItem('2,516.95', 457, 374),
+    textItem('Total', 170, 189), textItem('₹ 33,000.00', 438, 189)
+  ]);
+  assert.equal(result.invoiceNumber, 'E-INV/1005/26-27');
+  assert.equal(result.invoiceDate, '2026-11-14');
+  assert.equal(result.lines.length, 1);
+  assert.equal(result.lines[0].name, 'WPL 73641/42 REF 215 R 5S INV ENCHANT Y');
+  assert.equal(result.lines[0].quantity, 2);
+  assert.equal(result.lines[0].unitCost, 16500);
+  assert.equal(result.lines[0].gstRate, 18);
+  assert.equal(result.lines[0].unitCostIncludesGst, true);
+});
+
 test('imports IMEI and serial columns when they are printed on a supplier PDF', () => {
   const result = parseSupplierPdfItems([
     textItem('Description', 40, 710), textItem('Serial Number', 250, 710), textItem('Qty', 400, 710), textItem('Rate', 500, 710), textItem('Amount', 600, 710),
@@ -130,7 +155,6 @@ test('maps OCR canvas word bounds into PDF text-item coordinates', () => {
   assert.equal(item.transform[4], 40);
   assert.equal(item.transform[5], 340);
 });
-
 
 test('recovers product rows from OCR when an invoice table header is unreadable', () => {
   const ocrPage = [
