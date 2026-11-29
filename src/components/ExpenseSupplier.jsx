@@ -1,6 +1,3 @@
-Warning: truncated output (original token count: 31509)
-Total output lines: 1635
-
 import { getLocalDateString } from '../utils/dateUtils';
 import React, { useMemo, useState } from 'react';
 import { 
@@ -239,6 +236,33 @@ export default function ExpenseSupplier({
     setSuppCity(supplier.city || '');
     setSuppGstin(supplier.gstin || '');
     setShowSupplierModal(true);
+  };
+
+  const deleteSupplier = supplier => {
+    if (role !== 'admin') return;
+    const supplierId = String(supplier.id);
+    const confirmed = window.confirm(`Delete supplier “${supplier.name}”?\n\nThis permanently removes the supplier record. Choose Cancel to keep it.`);
+    if (!confirmed) return;
+
+    const hasInventoryHistory = inventory.some(product =>
+      String(product.supplierId || '') === supplierId
+      || (product.supplierPurchases || []).some(purchase => String(purchase.supplierId || '') === supplierId)
+      || (product.units || []).some(unit => String(unit.supplierId || '') === supplierId)
+    );
+    const hasSalesHistory = invoices.some(invoice =>
+      (invoice.items || []).some(line => (line.supplierAllocations || []).some(allocation => String(allocation.supplierId || '') === supplierId))
+      || (invoice.returnTransactions || []).some(entry => (entry.replacementLines || entry.replacements || []).some(line => (line.supplierAllocations || []).some(allocation => String(allocation.supplierId || '') === supplierId)))
+    );
+    const hasFinancialHistory = (supplier.purchaseBills || []).length > 0
+      || (supplier.payments || []).length > 0
+      || (supplier.khataEntries || []).length > 0
+      || Number(supplier.balancePayable || 0) > 0;
+
+    if (hasInventoryHistory || hasSalesHistory || hasFinancialHistory) {
+      alert(`“${supplier.name}” has linked bills, payments, stock, or sales history and cannot be deleted. Keep the supplier record so purchase and profit reports remain accurate.`);
+      return;
+    }
+    setSuppliers(previous => previous.filter(item => String(item.id) !== supplierId));
   };
 
   const updateInwardLine = (lineId, updates) => setInwardItems(previous => previous.map(line => line.id === lineId ? { ...line, ...updates } : line));
@@ -628,7 +652,600 @@ export default function ExpenseSupplier({
           buyCostEntered: latestReceived.unitCostEntered,
           buyCostBase: latestReceived.taxableUnitCost,
           buyCostGst: latestReceived.gstUnitAmount,
-          buyPriceIncludes…13509 tokens truncated…rid', gridTemplateColumns: 'repeat(auto-fit,minmax(180px,1fr))', gap: 10 }}>
+          buyPriceIncludesGst: latestReceived.unitCostIncludesGst,
+          gstRate: latestReceived.gstRate,
+          isGst: Number(latestReceived.gstRate) > 0,
+          ...(latestReceived.hsn ? { hsn: latestReceived.hsn } : {}),
+          ...(latestReceived.sellPrice > 0 ? { sellPrice: latestReceived.sellPrice, sellPriceIncludesGst: latestReceived.sellPriceIncludesGst } : {})
+        } : {}),
+        imeis: imeiTracked ? [...(item.imeis || []).filter(value => !oldIdentifiers.includes(value)), ...appendedIdentifiers] : (item.imeis || []),
+        serialNumbers: imeiTracked ? (item.serialNumbers || []) : [...(item.serialNumbers || []).filter(value => !oldIdentifiers.includes(value)), ...appendedIdentifiers],
+        barcodes: [...(item.barcodes || []).filter(value => !oldUnitBarcodes.includes(value)), ...addedUnits.map(unit => unit.barcode)],
+        barcode: item.barcode && !oldUnitBarcodes.includes(item.barcode) ? item.barcode : (addedUnits[0]?.barcode || ''),
+        units: [...existingUnits, ...addedUnits],
+        supplierPurchases: [...(item.supplierPurchases || []).filter(purchase => purchase.billId !== billId), ...(addedQty ? [{ supplierId: selectedSupplierId, supplierName: supplier?.name || '', billId, invoiceNumber, date: inwardDate, recordedAt: new Date().toISOString(), quantity: addedQty, unitCost: totalReceived / addedQty, unitCostEntered: latestReceived.unitCostEntered, unitCostIncludesGst: latestReceived.unitCostIncludesGst, gstRate: latestReceived.gstRate }] : [])]
+      };
+    })]);
+
+    setSuppliers(prev => prev.map(s => s.id === selectedSupplierId ? {
+      ...s,
+      balancePayable: Math.max(0, (Number(s.balancePayable) || 0) + (billTotal - Number(existingBill?.paidAmount || 0)) - Number(existingBill?.balanceDue ?? Math.max(0, Number(existingBill?.totalAmount || 0) - Number(existingBill?.paidAmount || 0)))),
+      purchaseBills: existingBill ? (s.purchaseBills || []).map(previous => previous.id === billId ? bill : previous) : [bill, ...(s.purchaseBills || [])],
+    } : s));
+
+    alert(existingBill ? `Updated supplier bill ${invoiceNumber}. Stock and payable totals were adjusted.` : `Received ${bill.quantity} units from ${supplier?.name || 'supplier'} and recorded bill ${invoiceNumber}.`);
+    setShowInwardModal(false);
+    setEditingBillId('');
+    setInwardItems([newInwardLine()]);
+    setInwardDocument(null);
+    setInwardGstHint(null);
+    setInwardGstHint(null);
+    setInwardInvoiceNumber('');
+    setInwardDate(getLocalDateString());
+    setSupplierReorderLines([]);
+  };
+
+  const handleOpenSupplierBill = async attachment => {
+    if (!attachment?.id) return;
+    try {
+      const file = await getSupplierBillDocument(attachment.id);
+      if (!file) return alert('This bill document is not available in this browser.');
+      const url = URL.createObjectURL(file);
+      window.open(url, '_blank', 'noopener,noreferrer');
+      setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    } catch (error) {
+      alert(`Could not open bill document: ${error.message || 'unknown error'}`);
+    }
+  };
+
+  const supplierBills = suppliers.flatMap(supplier => (supplier.purchaseBills || []).map(bill => ({
+    ...bill,
+    supplierId: supplier.id,
+    supplierName: supplier.name,
+  }))).sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+  const supplierBillCount = countUniqueSupplierBills(supplierBills.map(bill => ({ ...bill, invoiceNumber: `${bill.supplierId}:${bill.invoiceNumber || bill.id}` })));
+  const getNetLineSupplierAttribution = (invoice, line, index) => {
+    let allocations = line.supplierAllocations || [];
+    const stockProduct = inventory.find(product => String(product.id) === String(line.id || line.productId));
+    if (!allocations.length) {
+      const sourceIds = [...new Set([...(stockProduct?.supplierPurchases || []).map(purchase => purchase.supplierId), stockProduct?.supplierId].filter(Boolean).map(String))];
+      if (sourceIds.length === 1) allocations = [{ supplierId: sourceIds[0], supplierName: stockProduct?.supplierName || '', quantity: Number(line.qty || 0) }];
+    }
+    const returnTransactions = (invoice.returnTransactions || []).filter(entry => Number(entry.originalItemIndex) === index && entry.status !== 'voided');
+    return getNetSupplierAllocations({ ...line, supplierAllocations: allocations }, returnTransactions);
+  };
+
+  const getReplacementLinesFromReturn = entry => Array.isArray(entry.replacements)
+    ? entry.replacements
+    : (entry.replacement ? [entry.replacement] : []);
+
+  const supplierSales = useMemo(() => {
+    const totals = new Map();
+    invoices.forEach(invoice => (invoice.items || []).forEach((line, index) => {
+      const attribution = getNetLineSupplierAttribution(invoice, line, index);
+      attribution.allocations.forEach(allocation => {
+        if (!allocation.supplierId || Number(allocation.quantity || 0) <= 0) return;
+        const supplierId = String(allocation.supplierId);
+        const supplierTotal = totals.get(supplierId) || { quantity: 0, products: new Map() };
+        const productKey = String(line.id || line.productId || line.name);
+        const product = supplierTotal.products.get(productKey) || { name: line.name || 'Product', quantity: 0 };
+        product.quantity += Number(allocation.quantity || 0);
+        supplierTotal.quantity += Number(allocation.quantity || 0);
+        supplierTotal.products.set(productKey, product);
+        totals.set(supplierId, supplierTotal);
+      });
+    }));
+    invoices.forEach(invoice => (invoice.returnTransactions || []).filter(entry => entry.status !== 'voided').forEach(entry => {
+      getReplacementLinesFromReturn(entry).forEach(replacement => (replacement.supplierAllocations || []).forEach(allocation => {
+        if (!allocation.supplierId || Number(allocation.quantity || 0) <= 0) return;
+        const supplierId = String(allocation.supplierId);
+        const supplierTotal = totals.get(supplierId) || { quantity: 0, products: new Map() };
+        const productKey = String(replacement.productId || replacement.productName || 'replacement');
+        const product = supplierTotal.products.get(productKey) || { name: replacement.productName || 'Replacement product', quantity: 0 };
+        product.quantity += Number(allocation.quantity || 0);
+        supplierTotal.quantity += Number(allocation.quantity || 0);
+        supplierTotal.products.set(productKey, product);
+        totals.set(supplierId, supplierTotal);
+      }));
+    }));
+    return totals;
+  }, [invoices, inventory]);
+  const supplierSaleRows = useMemo(() => invoices.flatMap(invoice => (invoice.items || []).flatMap((line, index) => {
+    const attribution = getNetLineSupplierAttribution(invoice, line, index);
+    return attribution.allocations.map(allocation => ({
+      supplierId: String(allocation.supplierId || ''),
+      supplierBillId: String(allocation.supplierBillId || ''),
+      invoiceNo: invoice.invoiceNo || invoice.id || 'Invoice',
+      date: invoice.date || '',
+      customerName: invoice.customerName || 'Counter Customer',
+      productName: line.name || 'Product',
+      quantity: Number(allocation.quantity || 0),
+    })).filter(row => row.supplierId && row.quantity > 0);
+  })).concat(invoices.flatMap(invoice => (invoice.returnTransactions || []).filter(entry => entry.status !== 'voided').flatMap(entry =>
+    getReplacementLinesFromReturn(entry).flatMap(replacement => (replacement.supplierAllocations || []).map(allocation => ({
+      supplierId: String(allocation.supplierId || ''),
+      supplierBillId: String(allocation.supplierBillId || ''),
+      invoiceNo: `${invoice.invoiceNo || invoice.id || 'Invoice'} · Replacement`,
+      date: invoice.date || entry.date || '',
+      customerName: invoice.customerName || 'Counter Customer',
+      productName: replacement.productName || 'Replacement product',
+      quantity: Number(allocation.quantity || 0),
+    })).filter(row => row.supplierId && row.quantity > 0))
+  ))).sort((a, b) => String(b.date).localeCompare(String(a.date))), [invoices, inventory]);
+  const unattributedSupplierSales = useMemo(() => {
+    const totals = new Map();
+    invoices.forEach(invoice => (invoice.items || []).forEach((line, index) => {
+      const productId = String(line.id || line.productId || '');
+      const product = inventory.find(item => String(item.id) === productId);
+      const sources = [...new Set([...(product?.supplierPurchases || []).map(purchase => purchase.supplierId), product?.supplierId].filter(Boolean).map(String))];
+      if (sources.length < 2) return;
+      const unattributed = getNetLineSupplierAttribution(invoice, line, index).unattributedQuantity;
+      if (unattributed > 0) totals.set(productId, (totals.get(productId) || 0) + unattributed);
+    }));
+    invoices.forEach(invoice => (invoice.returnTransactions || []).filter(entry => entry.status !== 'voided').forEach(entry => {
+      getReplacementLinesFromReturn(entry).forEach(replacement => {
+        const productId = String(replacement.productId || '');
+        const product = inventory.find(item => String(item.id) === productId);
+        const sources = [...new Set([...(product?.supplierPurchases || []).map(purchase => purchase.supplierId), product?.supplierId].filter(Boolean).map(String))];
+        if (sources.length < 2) return;
+        const attributed = (replacement.supplierAllocations || []).reduce((sum, allocation) => sum + Number(allocation.quantity || 0), 0);
+        const unattributed = replacement.unattributedSupplierQuantity == null
+          ? Math.max(0, Number(replacement.quantity || 0) - attributed)
+          : Math.max(0, Number(replacement.unattributedSupplierQuantity) || 0);
+        if (unattributed > 0) totals.set(productId, (totals.get(productId) || 0) + unattributed);
+      });
+    }));
+    return totals;
+  }, [invoices, inventory]);
+  const openInwardForSupplier = (supplierId, draftLines = []) => {
+    setEditingBillId('');
+    setSelectedSupplierId(supplierId || '');
+    setInwardItems(draftLines.length ? draftLines.map(draft => {
+      const product = inventory.find(item => String(item.id) === String(draft.productId));
+      const lastPurchase = (product?.supplierPurchases || []).filter(purchase => String(purchase.supplierId) === String(supplierId)).sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')))[0];
+      return {
+        ...newInwardLine(),
+        productId: String(draft.productId || ''),
+        quantity: String(draft.quantity || 1),
+        unitCost: String(lastPurchase?.unitCostEntered ?? product?.buyCostEntered ?? product?.buyPrice ?? ''),
+        unitCostIncludesGst: lastPurchase?.unitCostIncludesGst ?? product?.buyPriceIncludesGst !== false,
+        gstInclusionSource: lastPurchase ? 'supplier purchase record' : 'product setting'
+      };
+    }) : [newInwardLine()]);
+    setInwardDocument(null);
+    setInwardGstHint(null);
+    setInwardInvoiceNumber('');
+    setInwardDate(getLocalDateString());
+    setShowInwardModal(true);
+  };
+  const visibleSuppliers = suppliers.filter(supplier => [supplier.name, supplier.contactPerson, supplier.phone, supplier.city, supplier.gstin]
+    .some(value => String(value || '').toLowerCase().includes(supplierSearch.trim().toLowerCase())));
+  const getSupplierLinkedStock = supplierId => inventory.reduce((sum, product) => {
+    const sourcedUnits = (product.units || []).filter(unit => String(unit.supplierId || '') === String(supplierId)).length;
+    if (sourcedUnits) return sum + sourcedUnits;
+    const sourceIds = [...new Set([...(product.supplierPurchases || []).map(purchase => purchase.supplierId), product.supplierId].filter(Boolean).map(String))];
+    return sourceIds.length === 1 && sourceIds[0] === String(supplierId) ? sum + Number(product.stock || 0) : sum;
+  }, 0);
+  const selectedSupplier = suppliers.find(supplier => String(supplier.id) === String(selectedSupplierProfileId));
+  const selectedSupplierBills = selectedSupplier?.purchaseBills || [];
+  const selectedSupplierRecordedBillIds = new Set(selectedSupplierBills.map(bill => String(bill.id)));
+  const selectedSupplierRecordedInvoiceNumbers = new Set(selectedSupplierBills.map(bill => String(bill.invoiceNumber || '').trim().toLowerCase()).filter(Boolean));
+  const selectedSupplierUnbilledPurchases = inventory.flatMap(product => (product.supplierPurchases || [])
+    .filter(purchase => String(purchase.supplierId || '') === String(selectedSupplier?.id || '')
+      && !(purchase.billId && selectedSupplierRecordedBillIds.has(String(purchase.billId)))
+      && !(purchase.invoiceNumber && selectedSupplierRecordedInvoiceNumbers.has(String(purchase.invoiceNumber).trim().toLowerCase())))
+    .map(purchase => ({ ...purchase, productName: product.name })));
+  const selectedSupplierSales = supplierSales.get(selectedSupplierProfileId) || { quantity: 0, products: new Map() };
+  const selectedSupplierBillCount = countUniqueSupplierBills(selectedSupplierBills);
+  const selectedSupplierUnitsReceived = selectedSupplierBills.reduce((sum, bill) => sum + Number(bill.quantity || (bill.lines || []).reduce((quantity, line) => quantity + Number(line.quantity || 0), 0)), 0)
+    + selectedSupplierUnbilledPurchases.reduce((sum, purchase) => sum + Number(purchase.quantity || 0), 0);
+  const selectedSupplierPurchaseValue = selectedSupplierBills.reduce((sum, bill) => sum + Number(bill.totalAmount || 0), 0)
+    + selectedSupplierUnbilledPurchases.reduce((sum, purchase) => sum + Number(purchase.unitCost || 0) * Number(purchase.quantity || 0), 0);
+  const selectedSupplierBillsDue = selectedSupplierBills.reduce((sum, bill) => sum + Math.max(0, Number(bill.balanceDue ?? Number(bill.totalAmount || 0) - Number(bill.paidAmount || 0)) || 0), 0);
+  const selectedSupplierOtherKhataDue = (selectedSupplier?.khataEntries || []).reduce((sum, entry) => sum + Math.max(0, Number(entry.balanceDue ?? Number(entry.amount || 0) - Number(entry.paidAmount || 0)) || 0), 0);
+  const selectedSupplierTotalDue = Math.max(0, Number(selectedSupplier?.balancePayable) || 0, selectedSupplierBillsDue + selectedSupplierOtherKhataDue);
+  const selectedSupplierInventory = (() => {
+    if (!selectedSupplier) return [];
+    const rows = new Map();
+    const ensureRow = (productId, productName = '') => {
+      const key = String(productId || `name:${productName}`);
+      if (!rows.has(key)) rows.set(key, { key, productId: productId || '', productName, purchased: 0, purchaseValue: 0, billCount: 0, lastPurchaseDate: '', lastPurchaseQuantity: 0, lastPurchaseUnitCost: null, lastPurchaseInvoiceNumber: '' });
+      return rows.get(key);
+    };
+    [...selectedSupplierBills].sort((a, b) => String(a.date || '').localeCompare(String(b.date || ''))).forEach(bill => {
+      const lines = bill.lines?.length ? bill.lines : [{ productId: bill.productId, productName: bill.productName, quantity: bill.quantity, totalAmount: bill.totalAmount }];
+      lines.forEach(line => {
+        const row = ensureRow(line.productId, line.productName);
+        row.productName ||= line.productName || 'Stock product';
+        const lineQuantity = Number(line.quantity || 0);
+        const lineTotal = Number(line.totalAmount || (Number(line.unitCost || 0) * lineQuantity));
+        row.purchased += lineQuantity;
+        row.purchaseValue += lineTotal;
+        row.billCount += 1;
+        if (String(bill.date || '') >= row.lastPurchaseDate) {
+          row.lastPurchaseDate = String(bill.date || '');
+          row.lastPurchaseQuantity = lineQuantity;
+          row.lastPurchaseUnitCost = Number(line.unitCost ?? (lineQuantity > 0 ? lineTotal / lineQuantity : 0));
+          row.lastPurchaseInvoiceNumber = bill.invoiceNumber || '';
+        }
+      });
+    });
+    inventory.forEach(product => {
+      const purchases = (product.supplierPurchases || []).filter(purchase => String(purchase.supplierId || '') === String(selectedSupplier.id));
+      const units = (product.units || []).filter(unit => String(unit.supplierId || '') === String(selectedSupplier.id));
+      const isLinked = purchases.length || units.length || String(product.supplierId || '') === String(selectedSupplier.id);
+      if (!isLinked) return;
+      const row = ensureRow(product.id, product.name);
+      row.productName ||= product.name || 'Stock product';
+      const unbilledPurchases = purchases.filter(purchase => !(purchase.billId && selectedSupplierRecordedBillIds.has(String(purchase.billId)))
+        && !(purchase.invoiceNumber && selectedSupplierRecordedInvoiceNumbers.has(String(purchase.invoiceNumber).trim().toLowerCase())));
+      [...unbilledPurchases].sort((a, b) => String(a.date || '').localeCompare(String(b.date || ''))).forEach(purchase => {
+        const quantity = Number(purchase.quantity || 0);
+        row.purchased += quantity;
+        row.purchaseValue += Number(purchase.unitCost || 0) * quantity;
+        if (String(purchase.date || '') >= row.lastPurchaseDate) {
+          row.lastPurchaseDate = String(purchase.date || '');
+          row.lastPurchaseQuantity = quantity;
+          row.lastPurchaseUnitCost = Number(purchase.unitCost ?? purchase.unitCostEntered ?? 0);
+          row.lastPurchaseInvoiceNumber = purchase.invoiceNumber || '';
+        }
+      });
+      if (!row.lastPurchaseDate) row.lastPurchaseDate = purchases.map(purchase => String(purchase.date || '')).sort().at(-1) || '';
+      const sourceIds = [...new Set([...(product.supplierPurchases || []).map(purchase => purchase.supplierId), product.supplierId].filter(Boolean).map(String))];
+      const availableSupplierUnits = units.filter(unit => !['sold', 'returned', 'removed'].includes(String(unit.status || '').toLowerCase()));
+      const hasUnitBatches = (product.units || []).length > 0;
+      row.linkedStock = hasUnitBatches
+        ? availableSupplierUnits.length
+        : sourceIds.length === 1 && sourceIds[0] === String(selectedSupplier.id)
+          ? Number(product.stock || 0)
+          : null;
+      row.currentStock = Number(product.stock || 0);
+      row.category = product.category || '—';
+      row.sold = selectedSupplierSales.products.get(String(product.id))?.quantity || 0;
+      row.unattributedSold = unattributedSupplierSales.get(String(product.id)) || 0;
+      row.buyPrice = Number(product.buyPrice || 0);
+      row.lowStockThreshold = Number(product.lowStockThreshold || 2);
+      row.reorderQuantity = Math.max(1, row.lowStockThreshold - row.currentStock);
+      row.lastUnitCost ??= Number(product.buyCostEntered ?? product.buyPrice ?? 0);
+    });
+    return [...rows.values()].sort((a, b) => String(a.productName).localeCompare(String(b.productName)));
+  })();
+  const addSupplierReorderLine = (productId, quantity = 1) => {
+    if (!productId) return;
+    const parsedQuantity = Math.max(1, Number.parseInt(quantity, 10) || 1);
+    setSupplierReorderLines(previous => {
+      const existing = previous.find(line => String(line.productId) === String(productId));
+      return existing
+        ? previous.map(line => String(line.productId) === String(productId) ? { ...line, quantity: Number(line.quantity || 0) + parsedQuantity } : line)
+        : [...previous, { productId: String(productId), quantity: parsedQuantity }];
+    });
+    setReorderProductId('');
+    setReorderQuantity('1');
+  };
+  const openSupplierProfile = supplierId => {
+    setSupplierReorderLines([]);
+    setReorderProductId('');
+    setReorderQuantity('1');
+    setSelectedSupplierProfileId(supplierId);
+  };
+
+  const handleRecordSupplierPayment = event => {
+    event.preventDefault();
+    if (role !== 'admin' || !selectedSupplier) return;
+    const amount = Math.round((Number(supplierPaymentAmount) + Number.EPSILON) * 100) / 100;
+    if (!(amount > 0)) { alert('Enter a payment amount greater than zero.'); return; }
+    if (supplierPaymentMode === 'UPI' && !supplierPaymentReference.trim()) { alert('Enter the UPI UTR / transaction reference.'); return; }
+    const reference = supplierPaymentReference.trim();
+    const note = [reference ? `Reference: ${reference}` : '', supplierPaymentNote.trim()].filter(Boolean).join(' · ');
+    const result = applySupplierPayment(selectedSupplier, {
+      id: `SUPPAY-${Date.now()}`,
+      date: getLocalDateString(),
+      amount,
+      mode: supplierPaymentMode,
+      note
+    });
+    if (!result.success) { alert(result.reason); return; }
+    setSuppliers(previous => previous.map(supplier => String(supplier.id) === String(selectedSupplier.id) ? result.supplier : supplier));
+    setShowSupplierPaymentModal(false);
+    setSupplierPaymentAmount('');
+    setSupplierPaymentMode('Cash');
+    setSupplierPaymentReference('');
+    setSupplierPaymentNote('');
+    alert(`Supplier payment of ₹${amount.toLocaleString('en-IN')} recorded.`);
+  };
+
+  return (
+    <div style={{ padding: '1.25rem', display: 'flex', flexDirection: 'column', gap: '0.9rem' }}>
+      
+      {/* Sleek Minimalist Title Header */}
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', alignItems: 'baseline', gap: '0.6rem' }}>
+          <h2 style={{ fontSize: '1.25rem', fontWeight: 800 }}>{activeSubTab === 'suppliers' ? 'Supplier Portal' : 'Shop Expenses'}</h2>
+          <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)', fontFamily: 'var(--font-mono)' }}>
+            {activeSubTab === 'suppliers' ? `${suppliers.length} supplier records` : `Total Outflow: ₹${totalExpenses.toLocaleString()}`}
+          </span>
+        </div>
+
+        <div style={{ display: 'flex', gap: '0.45rem' }}>
+          {activeSubTab === 'expenses' && <button
+            onClick={() => setShowExpenseModal(true)}
+            className="btn-primary"
+            style={{ padding: '0.45rem 0.9rem', fontSize: '0.82rem' }}
+          >
+            <Plus size={15} />
+            <span>Add Expense</span>
+          </button>}
+
+          {activeSubTab === 'suppliers' && <button
+            onClick={() => openInwardForSupplier('')}
+            className="btn-primary"
+            style={{ padding: '0.45rem 0.9rem', fontSize: '0.82rem' }}
+          >
+            <Truck size={14} color="var(--accent-primary)" />
+            <span>Receive Stock & Add Bill</span>
+          </button>}
+          {activeSubTab === 'suppliers' && <button onClick={() => { setEditingSupplierId(''); setSuppName(''); setSuppContact(''); setSuppPhone(''); setSuppCity(''); setSuppGstin(''); setShowSupplierModal(true); }} className="btn-outline" style={{ fontSize: '0.82rem' }}><Plus size={14} /> Add Supplier</button>}
+        </div>
+      </div>
+
+      {/* Expenses Table */}
+      {activeSubTab === 'expenses' && (
+        <div className="illoca-card" style={{ padding: '1rem', overflowX: 'auto' }}>
+          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.88rem' }}>
+            <thead>
+              <tr style={{ borderBottom: '2px solid var(--border-color)', textAlign: 'left', color: 'var(--text-secondary)' }}>
+                <th style={{ padding: '0.65rem 0.5rem' }}>Date</th>
+                <th style={{ padding: '0.65rem 0.5rem' }}>Category</th>
+                <th style={{ padding: '0.65rem 0.5rem' }}>Name</th>
+                <th style={{ padding: '0.65rem 0.5rem' }}>Amount (₹)</th>
+                <th style={{ padding: '0.65rem 0.5rem' }}>Paid By</th>
+                <th style={{ padding: '0.65rem 0.5rem' }}>Notes / Description</th>
+                <th style={{ padding: '0.65rem 0.5rem', textAlign: 'right' }}>Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {expenses.map(exp => (
+                <tr key={exp.id} style={{ borderBottom: '1px solid var(--border-color)' }}>
+                  <td style={{ padding: '0.75rem 0.5rem', color: 'var(--text-secondary)' }}>{exp.date}</td>
+                  <td style={{ padding: '0.75rem 0.5rem' }}>
+                    <span className="mono-tag">{exp.category}</span>
+                  </td>
+                  <td style={{ padding: '0.75rem 0.5rem' }}>{exp.payeeName || '—'}</td>
+                  <td style={{ padding: '0.75rem 0.5rem', fontWeight: 700, color: 'var(--status-red)', fontSize: '0.95rem' }}>
+                    ₹{exp.amount.toLocaleString()}
+                  </td>
+                  <td style={{ padding: '0.75rem 0.5rem' }}>{exp.paidBy}</td>
+                  <td style={{ padding: '0.75rem 0.5rem', color: 'var(--text-secondary)' }}>{exp.notes}</td>
+                  <td style={{ padding: '0.75rem 0.5rem', textAlign: 'right' }}>
+                    {role === 'admin' && (
+                      <button 
+                        onClick={() => handleDeleteExpense(exp.id)} 
+                        className="btn-outline"
+                        style={{ padding: '0.25rem 0.45rem', color: 'var(--status-red)' }}
+                      >
+                        <Trash2 size={13} />
+                      </button>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {/* Suppliers Table */}
+      {activeSubTab === 'suppliers' && (
+        <>
+        <div className="illoca-card" style={{ padding: '1rem' }}>
+          <div className="supplier-section-heading">
+            <div>
+              <h3 style={{ margin: '0 0 0.25rem', fontSize: '1.05rem' }}>Supplier purchasing & sell-through</h3>
+              <p style={{ margin: 0, maxWidth: 760, color: 'var(--text-secondary)', fontSize: '0.8rem', lineHeight: 1.55 }}>Track bills, stock received, units sold, and outstanding balances for each supplier.</p>
+            </div>
+            <span className="supplier-record-count">{visibleSuppliers.length} <span>of {suppliers.length} suppliers</span></span>
+          </div>
+          <div className="supplier-search-row"><label className="supplier-search-field"><Search size={16} aria-hidden="true" /><input className="input-field" value={supplierSearch} onChange={event => setSupplierSearch(event.target.value)} placeholder="Search suppliers by name, phone, or city" aria-label="Search suppliers by name, phone, or city" /></label></div>
+          {visibleSuppliers.length ? <div className="supplier-overview-grid">{visibleSuppliers.map(supplier => {
+            const bills = supplier.purchaseBills || [];
+            const billCount = countUniqueSupplierBills(bills);
+            const unitsReceived = bills.reduce((sum, bill) => sum + Number(bill.quantity || (bill.lines || []).reduce((qty, line) => qty + Number(line.quantity || 0), 0)), 0);
+            const purchaseValue = bills.reduce((sum, bill) => sum + Number(bill.totalAmount || 0), 0);
+            const sales = supplierSales.get(supplier.id) || { quantity: 0, products: new Map() };
+            const linkedStock = getSupplierLinkedStock(supplier.id);
+            return <article key={supplier.id} className="supplier-overview-card">
+              <div className="supplier-card-header">
+                <div className="supplier-card-identity"><h4>{supplier.name}</h4><p>{supplier.contactPerson || 'No contact'}{supplier.phone ? ` · ${supplier.phone}` : ''}{supplier.city ? ` · ${supplier.city}` : ''}</p></div>
+                <div className="supplier-card-actions"><button type="button" className="btn-outline" onClick={() => editSupplier(supplier)}>Edit</button><button type="button" className="btn-primary" onClick={() => openInwardForSupplier(supplier.id)}><Plus size={14} /> Add bill</button>{role === 'admin' && <button type="button" className="btn-outline supplier-delete-button" onClick={() => deleteSupplier(supplier)} title={`Delete ${supplier.name}`} aria-label={`Delete supplier ${supplier.name}`}><Trash2 size={15} /></button>}</div>
+              </div>
+              <div className="supplier-metric-grid">
+                <div className="supplier-metric"><span>Bills</span><strong>{billCount}</strong></div>
+                <div className="supplier-metric"><span>Units received</span><strong>{unitsReceived}</strong></div>
+                <div className="supplier-metric"><span>Stock linked</span><strong>{linkedStock}</strong></div>
+                <div className="supplier-metric"><span>Units sold</span><strong>{sales.quantity}</strong></div>
+              </div>
+              <div className="supplier-financial-summary">
+                <div><span>Total purchases</span><strong>₹{purchaseValue.toLocaleString('en-IN')}</strong></div>
+                <div><span>Outstanding</span><strong className={Number(supplier.balancePayable) > 0 ? 'supplier-balance-due' : ''}>₹{(Number(supplier.balancePayable) || 0).toLocaleString('en-IN')}</strong></div>
+              </div>
+              <button type="button" className="supplier-history-link" onClick={() => openSupplierProfile(supplier.id)}>View bills, inventory & sales history <ChevronDown size={15} aria-hidden="true" /></button>
+            </article>;
+          })}</div> : <div style={{ color: 'var(--text-secondary)' }}>{suppliers.length ? 'No suppliers match this search.' : 'Add a supplier, then record their purchase bills here.'}</div>}
+        </div>
+        <div className="illoca-card" style={{ padding: '1rem', overflowX: 'auto' }}>
+          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.88rem' }}>
+            <thead>
+              <tr style={{ borderBottom: '2px solid var(--border-color)', textAlign: 'left', color: 'var(--text-secondary)' }}>
+                <th style={{ padding: '0.65rem 0.5rem' }}>Supplier Name</th>
+                <th style={{ padding: '0.65rem 0.5rem' }}>Contact Person & Phone</th>
+                <th style={{ padding: '0.65rem 0.5rem' }}>City / Hub</th>
+                <th style={{ padding: '0.65rem 0.5rem' }}>GSTIN</th>
+                <th style={{ padding: '0.65rem 0.5rem' }}>Bills</th>
+                <th style={{ padding: '0.65rem 0.5rem' }}>Units Sold</th>
+                <th style={{ padding: '0.65rem 0.5rem' }}>Action</th>
+              </tr>
+            </thead>
+            <tbody>
+              {visibleSuppliers.map(sup => (
+                <tr key={sup.id} style={{ borderBottom: '1px solid var(--border-color)' }}>
+                  <td style={{ padding: '0.75rem 0.5rem', fontWeight: 600 }}>{sup.name}</td>
+                  <td style={{ padding: '0.75rem 0.5rem' }}>
+                    <div>{sup.contactPerson || '—'}</div>
+                    <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', fontFamily: 'var(--font-mono)' }}>{sup.phone}</div>
+                  </td>
+                  <td style={{ padding: '0.75rem 0.5rem' }}>{sup.city}</td>
+                  <td style={{ padding: '0.75rem 0.5rem', fontFamily: 'var(--font-mono)', fontSize: '0.8rem' }}>{sup.gstin || '—'}</td>
+                  <td style={{ padding: '0.75rem 0.5rem' }}>{countUniqueSupplierBills(sup.purchaseBills)}</td>
+                  <td style={{ padding: '0.75rem 0.5rem', fontWeight: 700 }}>{supplierSales.get(sup.id)?.quantity || 0}</td>
+                  <td style={{ padding: '0.75rem 0.5rem' }}><div style={{ display: 'flex', gap: 5 }}><button type="button" className="btn-outline" onClick={() => editSupplier(sup)} style={{ padding: '0.3rem 0.5rem' }}>Edit</button><button type="button" className="btn-outline" onClick={() => openInwardForSupplier(sup.id)} style={{ padding: '0.3rem 0.5rem' }}><Plus size={13} /> Add bill</button></div></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <div className="illoca-card" style={{ padding: '1rem', overflowX: 'auto' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginBottom: '0.75rem' }}><h3 style={{ margin: 0, fontSize: '1rem' }}>Received Products & Supplier Bills ({supplierBillFilter === 'all' ? supplierBillCount : countUniqueSupplierBills(supplierBills.filter(bill => bill.supplierId === supplierBillFilter))} bills · {supplierBills.filter(bill => supplierBillFilter === 'all' || bill.supplierId === supplierBillFilter).length} product entries)</h3><select className="input-field" value={supplierBillFilter} onChange={event => setSupplierBillFilter(event.target.value)} style={{ width: 'auto', minWidth: 190 }}><option value="all">All suppliers</option>{suppliers.map(supplier => <option key={supplier.id} value={supplier.id}>{supplier.name}</option>)}</select></div>
+          {supplierBills.filter(bill => supplierBillFilter === 'all' || bill.supplierId === supplierBillFilter).length ? <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.84rem' }}>
+            <thead><tr style={{ textAlign: 'left', color: 'var(--text-secondary)', borderBottom: '2px solid var(--border-color)' }}>
+              <th style={{ padding: '0.6rem' }}>Date</th><th style={{ padding: '0.6rem' }}>Supplier</th><th style={{ padding: '0.6rem' }}>Bill / Invoice No.</th><th style={{ padding: '0.6rem' }}>Products Received</th><th style={{ padding: '0.6rem', textAlign: 'right' }}>Qty</th><th style={{ padding: '0.6rem', textAlign: 'right' }}>Bill Total</th><th style={{ padding: '0.6rem', textAlign: 'right' }}>Paid</th><th style={{ padding: '0.6rem', textAlign: 'right' }}>Due (Khata)</th><th style={{ padding: '0.6rem' }}>Actions</th>
+            </tr></thead>
+            <tbody>{supplierBills.filter(bill => supplierBillFilter === 'all' || bill.supplierId === supplierBillFilter).map(bill => <tr key={bill.id} style={{ borderBottom: '1px solid var(--border-color)' }}>
+              <td style={{ padding: '0.65rem' }}>{bill.date || '—'}</td><td style={{ padding: '0.65rem', fontWeight: 600 }}>{bill.supplierName}</td><td style={{ padding: '0.65rem' }}>{bill.invoiceNumber}</td><td style={{ padding: '0.65rem' }}>{bill.lines?.length ? bill.lines.map(line => `${line.productName} × ${line.quantity}`).join(', ') : bill.productName}</td><td style={{ padding: '0.65rem', textAlign: 'right' }}>{bill.quantity}</td><td style={{ padding: '0.65rem', textAlign: 'right' }}>₹{(Number(bill.totalAmount) || 0).toLocaleString()}</td><td style={{ padding: '0.65rem', textAlign: 'right' }}>₹{(Number(bill.paidAmount) || 0).toLocaleString()}</td><td style={{ padding: '0.65rem', textAlign: 'right', fontWeight: 700 }}>₹{(Number(bill.balanceDue ?? Number(bill.totalAmount || 0) - Number(bill.paidAmount || 0)) || 0).toLocaleString()}</td><td style={{ padding: '0.65rem' }}><div style={{ display: 'flex', gap: 5, alignItems: 'center' }}>{bill.attachment && <button type="button" onClick={() => handleOpenSupplierBill(bill.attachment)} className="btn-outline" style={{ padding: '0.3rem 0.45rem' }}><FileCheck size={13} /> Open</button>}{role === 'admin' && <button type="button" onClick={() => editSupplierBill(bill.supplierId, bill)} className="btn-outline" style={{ padding: '0.3rem 0.45rem' }}>Edit</button>}{!bill.attachment && role !== 'admin' ? '—' : null}</div></td>
+            </tr>)}</tbody>
+          </table> : <div style={{ color: 'var(--text-secondary)', textAlign: 'center', padding: '1.5rem' }}>No supplier bills yet. Use “Receive Stock & Add Bill” when products arrive.</div>}
+        </div>
+        </>
+      )}
+
+      {selectedSupplier && (
+        <div
+          className="drawer-overlay"
+          role="presentation"
+          onMouseDown={event => { if (event.target === event.currentTarget) setSelectedSupplierProfileId(''); }}
+          style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1rem', zIndex: 2400 }}
+        >
+          <section
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="supplier-profile-title"
+            onMouseDown={event => event.stopPropagation()}
+            className="illoca-card animate-fade-in supplier-profile-dialog"
+            style={{ width: 'min(1120px, 100%)', maxHeight: '92vh', overflowY: 'auto', padding: '1.1rem', background: 'var(--surface-primary)' }}
+          >
+            <header style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12, flexWrap: 'wrap', paddingBottom: 12, borderBottom: '1px solid var(--border-color)' }}>
+              <div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}><Building2 size={19} color="var(--accent-primary)" /><h2 id="supplier-profile-title" style={{ margin: 0, fontSize: '1.18rem' }}>{selectedSupplier.name}</h2></div>
+                <div style={{ marginTop: 5, color: 'var(--text-secondary)', fontSize: '0.82rem' }}>{selectedSupplier.contactPerson || 'No contact person'} · {selectedSupplier.phone || 'No phone'} · {selectedSupplier.city || 'Location not recorded'}{selectedSupplier.gstin ? ` · GSTIN ${selectedSupplier.gstin}` : ''}</div>
+              </div>
+              <div style={{ display: 'flex', gap: 7, flexShrink: 0 }}>
+                {role === 'admin' && <button type="button" className="btn-outline" disabled={selectedSupplierTotalDue <= 0} onClick={() => { setSupplierPaymentAmount(''); setSupplierPaymentMode('Cash'); setSupplierPaymentReference(''); setSupplierPaymentNote(''); setShowSupplierPaymentModal(true); }}>Record payment</button>}
+                <button type="button" className="btn-outline" onClick={() => { setSelectedSupplierProfileId(''); editSupplier(selectedSupplier); }}>Edit supplier</button>
+                <button type="button" className="btn-primary" onClick={() => { setSelectedSupplierProfileId(''); openInwardForSupplier(selectedSupplier.id); }}><Plus size={14} /> Add bill</button>
+                <button type="button" className="btn-outline" disabled={!supplierReorderLines.length} onClick={() => { openInwardForSupplier(selectedSupplier.id, supplierReorderLines); setSelectedSupplierProfileId(''); }}>Create bill from reorder list ({supplierReorderLines.length})</button>
+                <button type="button" className="btn-outline" aria-label="Close supplier profile" onClick={() => setSelectedSupplierProfileId('')}><X size={17} /></button>
+              </div>
+            </header>
+
+            <div className="supplier-profile-summary" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(145px,1fr))', gap: 8, marginTop: 12 }}>
+              {[
+                ['Bills', selectedSupplierBillCount],
+                ['Units received', selectedSupplierUnitsReceived],
+                ['Linked stock now', getSupplierLinkedStock(selectedSupplier.id)],
+                ['Units sold', selectedSupplierSales.quantity],
+                ['Purchase value', `₹${selectedSupplierPurchaseValue.toLocaleString('en-IN')}`],
+                ['Bills due', `₹${selectedSupplierBillsDue.toLocaleString('en-IN')}`],
+                ['Other Khata due', `₹${selectedSupplierOtherKhataDue.toLocaleString('en-IN')}`],
+                ['Total payable', `₹${selectedSupplierTotalDue.toLocaleString('en-IN')}`],
+              ].map(([label, value]) => <div key={label} style={{ padding: '0.7rem 0.8rem', border: '1px solid var(--border-color)', borderRadius: 10, background: 'var(--surface-secondary, var(--surface-primary))' }}><small style={{ color: 'var(--text-secondary)' }}>{label}</small><strong style={{ display: 'block', fontSize: '1.05rem', marginTop: 3 }}>{value}</strong></div>)}
+            </div>
+
+            <section style={{ marginTop: 16 }}>
+              <h3 style={{ margin: '0 0 8px', fontSize: '0.98rem' }}>Inventory linked to this supplier</h3>
+              <p style={{ margin: '-2px 0 8px', color: 'var(--text-secondary)', fontSize: '0.78rem' }}>Compare the latest quantity received with stock still available and units sold before adding the next bill.</p>
+              <div style={{ overflowX: 'auto', border: '1px solid var(--border-color)', borderRadius: 10 }}>
+                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.8rem', minWidth: 920 }}>
+                  <thead><tr style={{ textAlign: 'left', color: 'var(--text-secondary)', borderBottom: '1px solid var(--border-color)' }}><th style={{ padding: 9 }}>Product</th><th style={{ padding: 9 }}>Category</th><th style={{ padding: 9 }}>Received total</th><th style={{ padding: 9 }}>Last bill qty</th><th style={{ padding: 9 }}>Supplier stock left</th><th style={{ padding: 9 }}>Current total stock</th><th style={{ padding: 9 }}>Sold from supplier</th><th style={{ padding: 9 }}>Mixed-source sales not traced</th><th style={{ padding: 9 }}>Last received</th><th style={{ padding: 9 }}>Last buy cost / unit</th><th style={{ padding: 9 }}>Reorder</th></tr></thead>
+                  <tbody>{selectedSupplierInventory.length ? selectedSupplierInventory.map(product => <tr key={product.key} style={{ borderBottom: '1px solid var(--border-color)' }}>
+                    <td style={{ padding: 9, fontWeight: 700 }}>{product.productName}{!product.currentStock && product.currentStock !== 0 ? <small style={{ display: 'block', color: 'var(--status-red)' }}>Product not found in inventory</small> : null}</td>
+                    <td style={{ padding: 9 }}>{product.category || '—'}</td>
+                    <td style={{ padding: 9 }}>{product.purchased}</td>
+                    <td style={{ padding: 9, fontWeight: 700 }}>{product.lastPurchaseQuantity || '—'}{product.lastPurchaseInvoiceNumber ? <small style={{ display: 'block', color: 'var(--text-secondary)' }}>{product.lastPurchaseInvoiceNumber}</small> : null}</td>
+                    <td style={{ padding: 9 }}>{product.linkedStock == null ? 'Not batch-tracked' : product.linkedStock}</td>
+                    <td style={{ padding: 9 }}>{product.currentStock ?? '—'}{product.currentStock != null ? <small style={{ display: 'block', color: Number(product.currentStock) <= Number(product.lowStockThreshold || 2) ? 'var(--status-red)' : 'var(--status-green)' }}>{Number(product.currentStock) <= Number(product.lowStockThreshold || 2) ? 'Reorder recommended' : 'Stock sufficient'}</small> : null}</td>
+                    <td style={{ padding: 9 }}>{product.sold || 0}</td>
+                    <td style={{ padding: 9 }}>{product.unattributedSold ? `${product.unattributedSold} · source unknown` : '—'}</td>
+                    <td style={{ padding: 9 }}>{product.lastPurchaseDate || '—'}</td>
+                    <td style={{ padding: 9 }}>{product.lastPurchaseUnitCost == null ? '—' : `₹${Number(product.lastPurchaseUnitCost).toLocaleString('en-IN')}`}</td>
+                    <td style={{ padding: 9 }}>{product.productId ? <button type="button" className="btn-outline" onClick={() => addSupplierReorderLine(product.productId, product.reorderQuantity || 1)}>Add {product.reorderQuantity || 1}</button> : '—'}</td>
+                  </tr>) : <tr><td colSpan="11" style={{ padding: 14, textAlign: 'center', color: 'var(--text-secondary)' }}>No supplier-linked stock or purchase lines have been recorded.</td></tr>}</tbody>
+                </table>
+              </div>
+              <div style={{ marginTop: 10, padding: 10, border: '1px solid var(--border-color)', borderRadius: 10, background: 'var(--surface-secondary, var(--surface-primary))' }}>
+                <strong style={{ fontSize: '0.84rem' }}>Supplier reorder list</strong>
+                <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0,1fr) minmax(70px,90px) auto', gap: 8, marginTop: 8 }}>
+                  <select className="input-field" value={reorderProductId} onChange={event => setReorderProductId(event.target.value)} aria-label="Choose inventory product to reorder">
+                    <option value="">Choose any inventory product</option>
+                    {inventory.map(product => <option key={product.id} value={product.id}>{product.brand} · {product.name} · Stock {product.stock}</option>)}
+                  </select>
+                  <input className="input-field" type="number" min="1" step="1" value={reorderQuantity} onChange={event => setReorderQuantity(event.target.value)} aria-label="Reorder quantity" />
+                  <button type="button" className="btn-outline" disabled={!reorderProductId} onClick={() => addSupplierReorderLine(reorderProductId, reorderQuantity)}><Plus size={14} /> Add to list</button>
+                </div>
+                {supplierReorderLines.length ? <div style={{ display: 'grid', gap: 5, marginTop: 8 }}>{supplierReorderLines.map(line => {
+                  const product = inventory.find(item => String(item.id) === String(line.productId));
+                  return <div key={line.productId} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, padding: '0.4rem 0.55rem', border: '1px solid var(--border-color)', borderRadius: 7, fontSize: '0.78rem' }}><span>{product?.name || 'Product'} · stock {product?.stock ?? '—'}</span><div style={{ display: 'flex', alignItems: 'center', gap: 6 }}><label>Qty <input className="input-field" type="number" min="1" step="1" value={line.quantity} onChange={event => setSupplierReorderLines(previous => previous.map(item => item.productId === line.productId ? { ...item, quantity: Math.max(1, Number.parseInt(event.target.value, 10) || 1) } : item))} style={{ width: 75 }} /></label><button type="button" className="btn-outline" onClick={() => setSupplierReorderLines(previous => previous.filter(item => item.productId !== line.productId))}>Remove</button></div></div>;
+                })}</div> : <div style={{ marginTop: 7, fontSize: '0.75rem', color: 'var(--text-secondary)' }}>Add low stock products above or choose any inventory item. The list becomes a draft supplier bill.</div>}
+              </div>
+            </section>
+
+            <section style={{ marginTop: 16 }}>
+              <h3 style={{ margin: '0 0 8px', fontSize: '0.98rem' }}>Supplier bills & purchase dates</h3>
+              {selectedSupplierBills.length ? <div style={{ display: 'grid', gap: 8 }}>{[...selectedSupplierBills].sort((a, b) => String(b.date || '').localeCompare(String(a.date || ''))).map(bill => {
+                const lines = bill.lines?.length ? bill.lines : [{ productName: bill.productName || 'Stock item', quantity: bill.quantity, unitCost: bill.unitCost }];
+                return <article key={bill.id} style={{ border: '1px solid var(--border-color)', borderRadius: 10, padding: '0.75rem' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}><strong>{bill.invoiceNumber || 'Supplier bill'}</strong><span style={{ color: 'var(--text-secondary)' }}>{bill.date || 'Date not recorded'}</span></div>
+                  <div style={{ marginTop: 5, fontSize: '0.82rem' }}>{lines.map(line => `${line.productName || 'Stock item'} × ${Number(line.quantity || 0)} @ ₹${Number(line.unitCost || 0).toLocaleString('en-IN')}`).join(' · ')}</div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginTop: 7, fontSize: '0.8rem' }}><span>Total ₹{Number(bill.totalAmount || 0).toLocaleString('en-IN')} · Paid ₹{Number(bill.paidAmount || 0).toLocaleString('en-IN')} · Due ₹{Number(bill.balanceDue ?? Number(bill.totalAmount || 0) - Number(bill.paidAmount || 0)).toLocaleString('en-IN')}</span><span style={{ display: 'flex', gap: 6 }}>{bill.attachment && <button type="button" className="btn-outline" onClick={() => handleOpenSupplierBill(bill.attachment)}><FileCheck size={13} /> Open bill</button>}{role === 'admin' && <button type="button" className="btn-outline" onClick={() => { setSelectedSupplierProfileId(''); editSupplierBill(selectedSupplier.id, bill); }}>Edit bill</button>}</span></div>
+                </article>;
+              })}</div> : <div style={{ padding: 12, border: '1px solid var(--border-color)', borderRadius: 10, color: 'var(--text-secondary)' }}>No bills have been recorded for this supplier.</div>}
+              {selectedSupplierUnbilledPurchases.length > 0 && <div style={{ marginTop: 10, padding: 10, border: '1px solid var(--border-color)', borderRadius: 10 }}>
+                <strong style={{ fontSize: '0.82rem' }}>Older inventory purchase records not linked to a bill ({selectedSupplierUnbilledPurchases.length})</strong>
+                <div style={{ overflowX: 'auto', marginTop: 6 }}><table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.78rem', minWidth: 460 }}>
+                  <thead><tr style={{ textAlign: 'left', color: 'var(--text-secondary)', borderBottom: '1px solid var(--border-color)' }}><th style={{ padding: 7 }}>Date</th><th style={{ padding: 7 }}>Invoice ref</th><th style={{ padding: 7 }}>Product</th><th style={{ padding: 7 }}>Qty</th><th style={{ padding: 7 }}>Recorded unit cost</th></tr></thead>
+                  <tbody>{[...selectedSupplierUnbilledPurchases].sort((a, b) => String(b.date || '').localeCompare(String(a.date || ''))).map((purchase, index) => <tr key={`${purchase.supplierId}-${purchase.productName}-${purchase.date}-${index}`} style={{ borderBottom: '1px solid var(--border-color)' }}><td style={{ padding: 7 }}>{purchase.date || '—'}</td><td style={{ padding: 7 }}>{purchase.invoiceNumber || '—'}</td><td style={{ padding: 7 }}>{purchase.productName}</td><td style={{ padding: 7 }}>{purchase.quantity || '—'}</td><td style={{ padding: 7 }}>{purchase.unitCost == null ? '—' : `₹${Number(purchase.unitCost).toLocaleString('en-IN')}`}</td></tr>)}</tbody>
+                </table></div>
+              </div>}
+            </section>
+
+            <section style={{ marginTop: 16 }}>
+              <h3 style={{ margin: '0 0 8px', fontSize: '0.98rem' }}>Recent sales from this supplier’s stock</h3>
+              {supplierSaleRows.some(row => row.supplierId === String(selectedSupplier.id)) ? <div style={{ overflowX: 'auto', border: '1px solid var(--border-color)', borderRadius: 10 }}>
+                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.8rem', minWidth: 620 }}>
+                  <thead><tr style={{ textAlign: 'left', color: 'var(--text-secondary)', borderBottom: '1px solid var(--border-color)' }}><th style={{ padding: 9 }}>Sale date</th><th style={{ padding: 9 }}>Invoice</th><th style={{ padding: 9 }}>Customer</th><th style={{ padding: 9 }}>Product</th><th style={{ padding: 9 }}>Qty</th></tr></thead>
+                  <tbody>{supplierSaleRows.filter(row => row.supplierId === String(selectedSupplier.id)).map((row, index) => <tr key={`${row.invoiceNo}-${row.productName}-${index}`} style={{ borderBottom: '1px solid var(--border-color)' }}><td style={{ padding: 9 }}>{row.date || '—'}</td><td style={{ padding: 9 }}>{row.invoiceNo}</td><td style={{ padding: 9 }}>{row.customerName}</td><td style={{ padding: 9 }}>{row.productName}</td><td style={{ padding: 9 }}>{row.quantity}</td></tr>)}</tbody>
+                </table>
+              </div> : <div style={{ padding: 12, border: '1px solid var(--border-color)', borderRadius: 10, color: 'var(--text-secondary)' }}>No POS sales have been attributed to this supplier yet.</div>}
+            </section>
+
+            <section style={{ marginTop: 16 }}>
+              <h3 style={{ margin: '0 0 8px', fontSize: '0.98rem' }}>Supplier payment history</h3>
+              {selectedSupplier.payments?.length ? <div style={{ overflowX: 'auto', border: '1px solid var(--border-color)', borderRadius: 10 }}><table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.8rem', minWidth: 500 }}>
+                <thead><tr style={{ textAlign: 'left', color: 'var(--text-secondary)', borderBottom: '1px solid var(--border-color)' }}><th style={{ padding: 9 }}>Date</th><th style={{ padding: 9 }}>Mode</th><th style={{ padding: 9 }}>Reference / note</th><th style={{ padding: 9, textAlign: 'right' }}>Paid</th></tr></thead>
+                <tbody>{[...selectedSupplier.payments].sort((a, b) => String(b.date || '').localeCompare(String(a.date || ''))).map(payment => <tr key={payment.id} style={{ borderBottom: '1px solid var(--border-color)' }}><td style={{ padding: 9 }}>{payment.date || '—'}</td><td style={{ padding: 9 }}>{payment.mode || '—'}</td><td style={{ padding: 9 }}>{payment.note || '—'}</td><td style={{ padding: 9, textAlign: 'right', fontWeight: 700 }}>₹{Number(payment.amount || 0).toLocaleString('en-IN')}</td></tr>)}</tbody>
+              </table></div> : <div style={{ padding: 12, border: '1px solid var(--border-color)', borderRadius: 10, color: 'var(--text-secondary)' }}>No supplier payments recorded.</div>}
+              {selectedSupplier.khataEntries?.length > 0 && <div style={{ marginTop: 10, border: '1px solid var(--border-color)', borderRadius: 10, padding: 10 }}><strong style={{ fontSize: '0.82rem' }}>Other supplier Khata entries</strong><div style={{ display: 'grid', gap: 5, marginTop: 6 }}>{selectedSupplier.khataEntries.map(entry => <div key={entry.id} style={{ display: 'flex', justifyContent: 'space-between', gap: 10, fontSize: '0.78rem' }}><span>{entry.date || '—'} · {entry.description || 'Khata adjustment'}</span><span>₹{Number(entry.amount || 0).toLocaleString('en-IN')} · Due ₹{Number(entry.balanceDue ?? Number(entry.amount || 0) - Number(entry.paidAmount || 0)).toLocaleString('en-IN')}</span></div>)}</div></div>}
+            </section>
+          </section>
+        </div>
+      )}
+
+      {showSupplierPaymentModal && selectedSupplier && (
+        <div className="drawer-overlay" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1rem' }}>
+          <form onSubmit={handleRecordSupplierPayment} role="dialog" aria-modal="true" className="illoca-card animate-fade-in" style={{ maxWidth: '520px', maxHeight: '90vh', overflowY: 'auto', overscrollBehavior: 'contain', width: '100%', padding: '1.25rem', background: 'var(--surface-primary)' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, marginBottom: '1rem', borderBottom: '1px solid var(--border-color)', paddingBottom: '0.75rem' }}>
+              <div><h3 style={{ margin: 0, fontSize: '1.1rem' }}>Record Supplier Payment</h3><small style={{ color: 'var(--text-secondary)' }}>{selectedSupplier.name}</small></div>
+              <button type="button" onClick={() => setShowSupplierPaymentModal(false)} className="btn-outline" aria-label="Close payment form" style={{ padding: '0.2rem 0.5rem' }}>✕</button>
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(180px,1fr))', gap: 10 }}>
               <label style={{ fontSize: '0.78rem', fontWeight: 600 }}>Amount paid (₹) *
                 <input className="input-field" type="number" min="0.01" max={selectedSupplierTotalDue} step="0.01" required value={supplierPaymentAmount} onChange={event => setSupplierPaymentAmount(event.target.value)} placeholder="Enter amount" />
               </label>
