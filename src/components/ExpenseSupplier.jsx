@@ -37,6 +37,16 @@ const parseGstFlag = value => {
   if (/^(no|false|0|excluded|exclusive|excl|without gst|gst extra)$/.test(normalized)) return false;
   return null;
 };
+const inferSupplierProductCategory = (name, inventory = []) => {
+  const value = String(name || '').toLowerCase();
+  const knownCategories = [...new Set((inventory || []).map(product => String(product.category || '').trim()).filter(Boolean))];
+  const matchingCategory = pattern => knownCategories.find(category => pattern.test(category));
+  if (/\b(tv|television|led|oled)\b/.test(value)) return matchingCategory(/television|tv/i) || 'Televisions';
+  if (/\b(washing machine|refrigerator|fridge|air conditioner|\bac\b|microwave|cooler)\b/.test(value)) return matchingCategory(/appliance|home/i) || 'Home Appliances';
+  if (/\b(iphone|smartphone|mobile|oneplus|redmi|xiaomi|vivo|oppo|realme|samsung|motorola|pixel)\b/.test(value)) return matchingCategory(/mobile|smartphone/i) || 'Smartphones & 5G';
+  if (/\b(charger|cable|earbud|earphone|headphone|power bank|adapter)\b/.test(value)) return matchingCategory(/accessor/i) || 'Accessories';
+  return matchingCategory(/accessor/i) || 'General';
+};
 const inferGstInclusionFromRow = row => {
   const entries = Object.entries(row || {}).map(([key, value]) => [normalizedHeader(key), value]);
   const explicitFlag = entries.find(([key]) => ['gstincluded', 'taxincluded', 'priceincludesgst', 'unitcostincludesgst', 'costincludesgst'].includes(key));
@@ -328,10 +338,18 @@ export default function ExpenseSupplier({
         if (parsed.lines.length) {
           const lines = parsed.lines.map(parsedLine => {
             const product = findMatchingInventoryVariant(inventory, { name: parsedLine.name });
-            const mobile = isImeiTrackedCategory(product?.category);
+            const importedCategory = product?.category || inferSupplierProductCategory(parsedLine.name, inventory);
+            const mobile = isImeiTrackedCategory(importedCategory);
+            const line = newInwardLine();
             return {
-              ...newInwardLine(),
-              productId: product?.id || '',
+              ...line,
+              productId: product?.id || `NEW-${line.id}`,
+              isNewProduct: !product,
+              newProductName: product ? '' : parsedLine.name,
+              newProductCategory: importedCategory,
+              newProductBrand: product?.brand || '',
+              newProductHsn: parsedLine.hsn || '',
+              newProductGstRate: parsedLine.gstRate == null ? '' : String(parsedLine.gstRate),
               importedName: parsedLine.name,
               importedHsn: parsedLine.hsn,
               quantity: String(parsedLine.quantity),
@@ -388,11 +406,20 @@ export default function ExpenseSupplier({
         const imei2Values = list(getCell(row, 'imei2'));
         const identifiers = list(getCell(row, 'serialnumbers', 'serialnumber', 'serialno', 'serial'));
         const genericIds = list(getCell(row, 'imeis'));
-        if (product && isImeiTrackedCategory(product.category) && !imei1Values.length) imei1Values = genericIds;
+        const importedCategory = product?.category || inferSupplierProductCategory(productName, inventory);
+        if (isImeiTrackedCategory(importedCategory) && !imei1Values.length) imei1Values = genericIds;
         else if (!identifiers.length) identifiers.push(...genericIds);
+        const line = newInwardLine();
+        const importedGstRate = inferGstRateFromRow(row);
         return {
-          ...newInwardLine(),
-          productId: product?.id || '',
+          ...line,
+          productId: product?.id || (productName ? `NEW-${line.id}` : ''),
+          isNewProduct: !product && Boolean(productName),
+          newProductName: product ? '' : productName,
+          newProductCategory: importedCategory,
+          newProductBrand: product?.brand || String(getCell(row, 'brand') || '').trim(),
+          newProductHsn: String(getCell(row, 'hsn', 'hsncode') || '').trim(),
+          newProductGstRate: importedGstRate == null ? '' : String(importedGstRate),
           quantity: String(Number(getCell(row, 'quantity', 'qty', 'units', 'pcs')) || 1),
           unitCost: String(Number(getCell(row, 'unitcost', 'purchasecost', 'cost', 'rate', 'purchaseprice')) || ''),
           unitCostIncludesGst: inferGstInclusionFromRow(row),
@@ -401,7 +428,7 @@ export default function ExpenseSupplier({
           imei1Values,
           imei2Values,
           importedName: productName,
-          billGstRate: inferGstRateFromRow(row)
+          billGstRate: importedGstRate
         };
       }).filter(line => line.importedName || line.productId);
       if (!lines.length) throw new Error('No product rows were found. Use Product, Quantity, and Unit Cost columns.');
@@ -1443,7 +1470,7 @@ export default function ExpenseSupplier({
                         return <>
                           <input
                             className="input-field"
-                            value={supplierProductSearch[line.id] ?? (selectedProduct && !line.isNewProduct ? `${selectedProduct.brand || ''} ${selectedProduct.name || ''}`.trim() : '')}
+                            value={supplierProductSearch[line.id] ?? (line.isNewProduct ? line.newProductName : selectedProduct ? `${selectedProduct.brand || ''} ${selectedProduct.name || ''}`.trim() : '')}
                             onChange={event => {
                               setSupplierProductSearch(previous => ({ ...previous, [line.id]: event.target.value }));
                               if (!event.target.value) updateInwardLine(line.id, { productId: '', isNewProduct: false });
@@ -1457,7 +1484,7 @@ export default function ExpenseSupplier({
                             required={!line.isNewProduct && !line.productId}
                             aria-label={`Search inventory product ${index + 1}`}
                           />
-                          {searchText && !line.isNewProduct && <div style={{ position: 'absolute', zIndex: 30, top: '100%', left: 0, right: 0, maxHeight: 260, overflowY: 'auto', background: 'var(--card-bg, #fff)', border: '1px solid var(--border-color)', borderRadius: 8, boxShadow: '0 8px 24px rgba(0,0,0,.16)' }}>
+                          {searchText && <div style={{ position: 'absolute', zIndex: 30, top: '100%', left: 0, right: 0, maxHeight: 260, overflowY: 'auto', background: 'var(--card-bg, #fff)', border: '1px solid var(--border-color)', borderRadius: 8, boxShadow: '0 8px 24px rgba(0,0,0,.16)' }}>
                             {matchingProducts.length ? matchingProducts.map(product => {
                               const purchase = getSupplierPurchase(product);
                               const purchaseSupplier = purchase?.supplierName || suppliers.find(supplier => String(supplier.id) === String(purchase?.supplierId))?.name;
@@ -1467,15 +1494,15 @@ export default function ExpenseSupplier({
                                   Stock {product.stock ?? 0}{purchaseSupplier ? ` · From ${purchaseSupplier} · Last rate ₹${Number(purchase?.unitCost || 0).toLocaleString('en-IN')}` : ' · No purchase history for this supplier'}
                                 </span>
                               </button>;
-                            }) : <div style={{ padding: '0.65rem', fontSize: '0.75rem', color: 'var(--text-secondary)' }}>No matching inventory product. You can add this as a new product below.</div>}
+                            }) : <div style={{ padding: '0.65rem', fontSize: '0.75rem', color: 'var(--text-secondary)' }}>{line.isNewProduct ? 'No existing match. This invoice item will be created in inventory when you receive the bill.' : 'No matching inventory product. Add it as a new product below.'}</div>}
                           </div>}
                         </>;
                       })()}
                       {line.productId && !line.isNewProduct && <button type="button" className="btn-outline" onClick={() => { updateInwardLine(line.id, { productId: '', isNewProduct: false }); setSupplierProductSearch(previous => { const next = { ...previous }; delete next[line.id]; return next; }); }} style={{ marginTop: 4, padding: '0.25rem 0.45rem', fontSize: '0.68rem' }}>Clear selection</button>}
-                      <button type="button" className="btn-outline" onClick={() => {
+                      {!line.importedName && <button type="button" className="btn-outline" onClick={() => {
                         updateInwardLine(line.id, { productId: `NEW-${line.id}`, isNewProduct: true, sellPriceIncludesGst: true });
                         setSupplierProductSearch(previous => ({ ...previous, [line.id]: '' }));
-                      }} style={{ marginTop: 4, padding: '0.25rem 0.45rem', fontSize: '0.68rem' }}>＋ Add a new product</button>
+                      }} style={{ marginTop: 4, padding: '0.25rem 0.45rem', fontSize: '0.68rem' }}>＋ Add a new product</button>}
                       {line.importedName && <div style={{ fontSize: '0.64rem', color: 'var(--text-secondary)', marginTop: 3 }}>From invoice: {line.importedName}{line.importedHsn ? ` · HSN ${line.importedHsn}` : ''}</div>}
                       {line.isNewProduct && <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2,minmax(0,1fr))', gap: 6, marginTop: 6 }}>
                         <input className="input-field" value={line.newProductName} onChange={event => updateInwardLine(line.id, { newProductName: event.target.value })} placeholder="Product name *" required aria-label={`New product ${index + 1} name`} />
@@ -1509,7 +1536,7 @@ export default function ExpenseSupplier({
                       <input type="number" min="1" step="1" value={line.quantity} onChange={event => updateInwardLine(line.id, { quantity: event.target.value })} required className="input-field" />
                     </div>
                     <div>
-                      <label style={{ fontSize: '0.7rem', fontWeight: 600 }}>Supplier unit cost ₹ *</label>
+                      <label style={{ fontSize: '0.7rem', fontWeight: 600 }}>Supplier unit cost (as billed) ₹ *</label>
                       <input type="number" min="0.01" step="0.01" value={line.unitCost} onChange={event => updateInwardLine(line.id, { unitCost: event.target.value })} required className="input-field" />
                       {(() => {
                         const storedProduct = line.isNewProduct
@@ -1537,7 +1564,9 @@ export default function ExpenseSupplier({
                             </select>
                             <div style={{ fontSize: '0.62rem', color: 'var(--text-muted)', marginTop: 3 }}>{line.gstInclusionSource === 'uploaded spreadsheet' || line.gstInclusionSource === 'uploaded PDF' || line.gstInclusionSource === 'uploaded bill' ? `Suggested from ${line.gstInclusionSource}; verify against invoice.` : line.gstInclusionSource === 'product setting' ? 'Prefilled from this product’s last purchase; change to match this invoice.' : 'Choose according to the supplier invoice.'}</div>
                             {Number(line.unitCost) > 0 && <div style={{ fontSize: '0.66rem', color: 'var(--text-secondary)', marginTop: 3 }}>Cost before GST ₹{cost.taxable.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} + supplier GST ₹{cost.gst.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} = inventory cost / unit ₹{cost.gross.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} · Qty total ₹{(cost.gross * (Number(line.quantity) || 0)).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>}
-                          </> : <div style={{ fontSize: '0.62rem', color: 'var(--text-muted)', marginTop: 4 }}>No GST applies to this product.</div>}
+                          </> : line.isNewProduct && line.newProductGstRate === ''
+                            ? <div style={{ fontSize: '0.62rem', color: 'var(--status-orange, #A45C19)', marginTop: 4 }}>Choose the product GST rate above. GST and landed cost will be calculated separately.</div>
+                            : <div style={{ fontSize: '0.62rem', color: 'var(--text-muted)', marginTop: 4 }}>No GST applies to this product.</div>}
                         </>;
                       })()}
                     </div>
