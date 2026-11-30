@@ -1,6 +1,3 @@
-Warning: truncated output (original token count: 42320)
-Total output lines: 3498
-
 import { getLocalDateString } from '../utils/dateUtils';
 import { getNextInvoiceNumber } from '../utils/invoiceNumbering';
 import { hasInvoiceStockChanges, reconcileCustomerAfterInvoiceEdit } from '../utils/invoiceEditAccounting';
@@ -1810,7 +1807,172 @@ export default function PosBilling({
                         />
                       </div>
 
-                      <div style={{ fontFamily: 'var(--fon…2320 tokens truncated… <div className="hud-card" style={{ padding: '1rem', marginTop: '0.75rem' }}>
+                      <div style={{ fontFamily: 'var(--font-mono)', fontWeight: 800, fontSize: '0.86rem', color: 'var(--text-primary)' }}>
+                        ₹{(item.rate * item.qty).toLocaleString()}
+                      </div>
+                    </div>
+                    <details style={{ marginTop: '0.45rem', borderTop: '1px solid var(--border-color)', paddingTop: '0.35rem' }}>
+                      <summary style={{ cursor: 'pointer', fontSize: '0.7rem', fontWeight: 700, color: 'var(--text-secondary)' }}>
+                        Product policies ({normalizeProductTerms(item.termsAndConditions).length}) · choose for this bill
+                      </summary>
+                      <div style={{ display: 'grid', gap: '0.2rem', marginTop: '0.35rem' }}>
+                        {STANDARD_PRODUCT_TERMS_PRESETS.map(preset => {
+                          const checked = normalizeProductTerms(item.termsAndConditions).includes(preset.text);
+                          return (
+                            <label key={preset.id} style={{ display: 'flex', alignItems: 'flex-start', gap: '0.35rem', padding: '0.25rem', fontSize: '0.68rem', color: 'var(--text-secondary)', cursor: 'pointer' }}>
+                              <input type="checkbox" checked={checked} onChange={() => toggleCartProductTerm(item.id, preset.text)} />
+                              <span>{preset.label}</span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </details>
+                    <details style={{ marginTop: '0.35rem', borderTop: '1px solid var(--border-color)', paddingTop: '0.35rem' }}>
+                      <summary style={{ cursor: 'pointer', fontSize: '0.7rem', fontWeight: 700, color: 'var(--text-secondary)' }}>
+                        Warranty {item.warranty ? `· ${item.warranty}` : '· not set'}
+                      </summary>
+                      <div style={{ display: 'grid', gap: '0.35rem', marginTop: '0.35rem' }}>
+                        <label style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.7rem', color: 'var(--text-secondary)', cursor: 'pointer' }}>
+                          <input
+                            type="checkbox"
+                            checked={Boolean(item.warrantyIncluded)}
+                            onChange={e => toggleItemWarranty(item.id, e.target.checked)}
+                          />
+                          Include warranty for this product on this bill
+                        </label>
+                        <input
+                          type="text"
+                          value={item.warranty || ''}
+                          onChange={e => updateItemWarranty(item.id, e.target.value)}
+                          className="input-field"
+                          placeholder="Enter warranty details for this bill"
+                          aria-label={`Warranty details for ${item.name}`}
+                          style={{ padding: '0.3rem 0.4rem', fontSize: '0.72rem', height: '30px' }}
+                        />
+                        {!item.warranty && <span style={{ fontSize: '0.65rem', color: 'var(--text-muted)' }}>No warranty is saved for this product. Add details above if this item is covered.</span>}
+                      </div>
+                    </details>
+                  </div>
+                ))
+              )}
+            </div>
+
+            {/* Financial Summary */}
+            <div style={{ 
+              borderTop: '1px solid var(--border-color)', 
+              paddingTop: '0.55rem',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '0.25rem',
+              fontSize: '0.78rem'
+            }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', color: 'var(--text-secondary)' }}>
+                <span>{isNonGst ? 'Subtotal:' : 'Taxable value:'}</span>
+                <span className="font-mono">₹{subtotalBeforeTax.toFixed(2)}</span>
+              </div>
+
+              {!isNonGst ? (
+                <div style={{ display: 'flex', justifyContent: 'space-between', color: 'var(--text-secondary)' }}>
+                  <span>
+                    {saleLines.length && saleLines.every(line => line.priceIncludesGst === saleLines[0].priceIncludesGst)
+                      ? (saleLines[0].priceIncludesGst ? 'GST included:' : 'GST added:')
+                      : 'GST (per product):'}
+                    <button 
+                      onClick={() => setIsInterstate(!isInterstate)}
+                      style={{ marginLeft: '0.25rem', fontSize: '0.65rem', color: 'var(--accent-primary)', textDecoration: 'underline', cursor: 'pointer', border: 'none', background: 'none' }}
+                    >
+                      {isInterstate ? '[IGST]' : '[CGST+SGST]'}
+                    </button>
+                  </span>
+                  <span className="font-mono">₹{totalGst.toFixed(2)}</span>
+                </div>
+              ) : (
+                <div style={{ display: 'flex', justifyContent: 'space-between', color: 'var(--text-muted)' }}>
+                  <span>Tax Class:</span>
+                  <span className="font-mono">0% Non-GST</span>
+                </div>
+              )}
+
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <span style={{ color: 'var(--text-secondary)' }}>Discount (₹):</span>
+                <input
+                  type="number"
+                  value={discount}
+                  onChange={(e) => setDiscount(e.target.value)}
+                  className="input-field"
+                  style={{ width: '65px', padding: '0.15rem 0.3rem', fontSize: '0.78rem', textAlign: 'right', height: '24px' }}
+                />
+              </div>
+
+              {/* GRAND TOTAL SPOTLIGHT */}
+              <div style={{ 
+                display: 'flex', 
+                justifyContent: 'space-between', 
+                alignItems: 'baseline', 
+                marginTop: '0.35rem', 
+                padding: '0.5rem 0.65rem',
+                borderRadius: '8px',
+                background: 'var(--bg-main)',
+                border: '1.5px solid var(--border-color)'
+              }}>
+                <span style={{ fontFamily: 'var(--font-heading)', fontWeight: 900, fontSize: '0.95rem', letterSpacing: '0.04em' }}>
+                  TOTAL DUE
+                </span>
+                <span style={{ fontFamily: 'var(--font-heading)', fontWeight: 900, fontSize: '1.45rem', color: 'var(--accent-primary)', letterSpacing: '-0.02em' }}>
+                  ₹{grandTotal.toLocaleString()}
+                </span>
+              </div>
+              {role === 'admin' && cart.length > 0 && (
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', marginTop: '0.45rem', padding: '0.4rem 0.65rem', borderRadius: '7px', background: 'var(--status-green-bg)', color: 'var(--status-green)', fontSize: '0.76rem' }}>
+                  <div>
+                    <strong>Estimated gross profit</strong>
+                    <span style={{ display: 'block', fontSize: '0.68rem', color: 'var(--text-secondary)' }}>
+                      {totalCostCoverage ? `${profitMarginPercent.toFixed(1)}% of sales before GST` : 'Some item purchase costs are missing'}
+                    </span>
+                  </div>
+                  <strong style={{ fontFamily: 'var(--font-mono)', whiteSpace: 'nowrap' }}>
+                    {totalCostCoverage ? `${totalProfit < 0 ? '-' : ''}₹${Math.abs(totalProfit).toLocaleString('en-IN', { maximumFractionDigits: 2 })}` : 'Incomplete'}
+                  </strong>
+                </div>
+              )}
+            </div>
+
+            {/* Unified payment entry point */}
+            <button
+              onClick={handleInitiatePayment}
+              disabled={cart.length === 0}
+              style={{
+                marginTop: '0.45rem',
+                width: '100%',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: '0.45rem',
+                padding: '0.55rem',
+                borderRadius: '6px',
+                background: cart.length === 0 ? 'var(--bg-main)' : 'var(--surface-secondary)',
+                color: cart.length === 0 ? 'var(--text-muted)' : 'var(--text-primary)',
+                fontFamily: 'var(--font-heading)',
+                fontSize: '0.82rem',
+                fontWeight: 800,
+                border: '1px solid var(--border-color)',
+                cursor: cart.length === 0 ? 'not-allowed' : 'pointer',
+                transition: 'all 0.2s ease'
+              }}
+              title="Choose a payment method and complete the sale"
+            >
+              <CreditCard size={15} />
+              <span>Pay / Make Payment (₹{grandTotal.toLocaleString()})</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* ========================================================================= */}
+      {/* 2. PAST INVOICES ARCHIVE & EDITING                                       */}
+      {/* ========================================================================= */}
+      {activePosTab === 'invoices' && (
+        <div className="hud-card" style={{ padding: '1rem', marginTop: '0.75rem' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.85rem', flexWrap: 'wrap', gap: '0.5rem' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
               <History size={16} color="var(--accent-primary)" />
