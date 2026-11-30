@@ -48,7 +48,7 @@ import { openWhatsAppInvoice } from '../utils/whatsappAutomation';
 import { lookupProductByBarcodeOrImei } from '../utils/productSuggestions';
 import { applySaleDiscount, getPurchaseCostBreakdown, getSalePriceBreakdown } from '../utils/gstPricing';
 import { findProductFromScan, STANDARD_PRODUCT_TERMS_PRESETS, normalizeProductTerms } from '../utils/productTerms';
-import { BASE_CATEGORIES, isUsedMobileProduct, normalizeProductCategory, productCategoriesMatch } from '../utils/customTaxonomy';
+import { BASE_CATEGORIES, isImeiTrackedCategory, isUsedMobileProduct, normalizeProductCategory, productCategoriesMatch } from '../utils/customTaxonomy';
 import { getInvoiceItemProfitCost, getSupplierUnitCostBreakdown } from '../utils/supplierAccounting';
 
 const getPosGstRate = item => {
@@ -59,8 +59,16 @@ const getPosGstRate = item => {
 const getPosPriceIncludesGst = (item, defaultValue) => typeof item?.priceIncludesGst === 'boolean' ? item.priceIncludesGst : defaultValue;
 
 const isMobileStockCategory = category => {
-  const value = String(category || '').trim().toLowerCase();
-  return ['new mobiles', 'used mobiles', 'feature phones', 'mobile', 'mobiles'].includes(value) || /smartphone|feature phone|handset/.test(value);
+  return isImeiTrackedCategory(category);
+};
+
+const normalizeTrackedIdentifiers = value => {
+  const entries = Array.isArray(value) ? value : (typeof value === 'string' ? value.split(/[\n,;]+/) : []);
+  return [...new Set(entries.flatMap(entry => {
+    if (typeof entry === 'string') return [entry.trim()];
+    if (!entry || typeof entry !== 'object') return [];
+    return [entry.imei1, entry.imei2, entry.imei, entry.serialNumber].map(item => String(item || '').trim());
+  }).filter(Boolean))];
 };
 
 const POS_CATEGORY_LABELS = {
@@ -280,13 +288,20 @@ export default function PosBilling({
   );
 
   const getTrackedUnits = (product) => {
+    const productImeis = normalizeTrackedIdentifiers(product.imeis);
+    const productSerials = normalizeTrackedIdentifiers(product.serialNumbers);
+    const isMobile = isMobileStockCategory(product.category);
     if (Array.isArray(product.units) && product.units.length > 0) {
-      return product.units.map(unit => ({
-        id: unit.imei1 || unit.imei2 || unit.serialNumber || unit.barcode || '',
-        imei: unit.imei1 || unit.imei2 || '',
-        imei1: unit.imei1 || '',
-        imei2: unit.imei2 || '',
-        serialNumber: unit.serialNumber || '',
+      const units = product.units.map((unit, index) => {
+        const imei1 = unit.imei1 || (isMobile ? productImeis[index] || '' : '');
+        const imei2 = unit.imei2 || '';
+        const serialNumber = unit.serialNumber || (!isMobile ? productSerials[index] || '' : '');
+        return {
+        id: imei1 || imei2 || serialNumber || unit.barcode || unit.id || unit.unitId || '',
+        imei: imei1 || imei2,
+        imei1,
+        imei2,
+        serialNumber,
         barcode: unit.barcode || '',
         supplierId: unit.supplierId || '',
         supplierName: unit.supplierName || '',
@@ -295,15 +310,31 @@ export default function PosBilling({
         purchaseCostEntered: unit.purchaseCostEntered,
         purchaseCostIncludesGst: unit.purchaseCostIncludesGst,
         purchaseGstRate: unit.purchaseGstRate,
-        unitRecord: { ...unit }
-      })).filter(unit => unit.id);
+        unitRecord: { ...unit, ...(imei1 ? { imei1 } : {}), ...(imei2 ? { imei2 } : {}), ...(serialNumber ? { serialNumber } : {}) }
+      };}).filter(unit => unit.id);
+      // Legacy inventory can have identifiers on the product record without
+      // a matching per-unit row. Preserve those so POS selection and invoices
+      // still carry the actual serial/IMEI instead of only an internal barcode.
+      const knownIdentifiers = new Set(units.flatMap(unit => [unit.imei1, unit.imei2, unit.serialNumber].filter(Boolean).map(String)));
+      const legacyIdentifiers = isMobile ? productImeis : productSerials;
+      legacyIdentifiers.forEach(identifier => {
+        if (knownIdentifiers.has(String(identifier)) || units.length >= Number(product.stock || Infinity)) return;
+        knownIdentifiers.add(String(identifier));
+        units.push({
+          id: String(identifier), imei: isMobile ? String(identifier) : '',
+          imei1: isMobile ? String(identifier) : '', imei2: '',
+          serialNumber: isMobile ? '' : String(identifier), barcode: '',
+          supplierId: '', supplierName: '', supplierBillId: '', unitRecord: null
+        });
+      });
+      return units;
     }
-    return [...new Set([...(product.serialNumbers || []), ...(product.imeis || [])])].map(identifier => ({
+    return [...new Set([...productSerials, ...productImeis])].map(identifier => ({
       id: identifier,
-      imei: (product.imeis || []).includes(identifier) ? identifier : '',
-      imei1: (product.imeis || []).includes(identifier) ? identifier : '',
+      imei: productImeis.includes(identifier) ? identifier : '',
+      imei1: productImeis.includes(identifier) ? identifier : '',
       imei2: '',
-      serialNumber: (product.serialNumbers || []).includes(identifier) ? identifier : '',
+      serialNumber: productSerials.includes(identifier) ? identifier : '',
       barcode: (product.barcodes || []).includes(identifier) ? identifier : '',
       unitRecord: null
     }));
@@ -379,7 +410,7 @@ export default function PosBilling({
           return prev;
         }
 
-        const assignedImeis = assignedUnits.map(unit => unit.imei).filter(Boolean);
+        const assignedImeis = assignedUnits.map(unit => unit.imei || unit.serialNumber).filter(Boolean);
 
         return prev.map(item => {
           if (item.id === product.id) {
@@ -406,7 +437,7 @@ export default function PosBilling({
         }
         const initialImeis = specificImei
           ? [specificImei]
-          : initialUnits.map(unit => unit.imei).filter(Boolean);
+          : initialUnits.map(unit => unit.imei || unit.serialNumber).filter(Boolean);
         return [
           ...prev,
           {
@@ -538,11 +569,13 @@ export default function PosBilling({
           const nextUnit = trackedUnits.find(unit => !selectedUnitIds.includes(unit.id));
           if (!nextUnit) return item;
           selectedUnitIds.push(nextUnit.id);
-          if (nextUnit.imei) updatedImeis.push(nextUnit.imei);
+          const identifier = nextUnit.imei || nextUnit.serialNumber;
+          if (identifier) updatedImeis.push(identifier);
         } else if (delta < 0 && selectedUnitIds.length > 0) {
           const removedId = selectedUnitIds.pop();
           const removedUnit = trackedUnits.find(unit => unit.id === removedId);
-          if (removedUnit?.imei) updatedImeis = updatedImeis.filter(imei => imei !== removedUnit.imei);
+          const identifier = removedUnit?.imei || removedUnit?.serialNumber;
+          if (identifier) updatedImeis = updatedImeis.filter(imei => imei !== identifier);
         } else if (delta > 0 && item.allImeis.length > 0) {
           const nextAvailable = item.allImeis.find(im => !updatedImeis.includes(im));
           if (!nextAvailable) return item;
