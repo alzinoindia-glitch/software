@@ -121,12 +121,13 @@ export default function Header({
   return (
     <>
       <header className="no-print" style={{
-        background: '#0F251E',
+        background: 'linear-gradient(110deg, #10291F 0%, #16392B 100%)',
         borderBottom: '1px solid rgba(210, 222, 216, 0.15)',
         position: 'sticky',
         top: 0,
         zIndex: 100,
         backdropFilter: 'blur(16px)',
+        boxShadow: '0 5px 22px rgba(11, 37, 29, 0.16)',
         width: '100%',
         maxWidth: '100vw',
         boxSizing: 'border-box'
@@ -138,7 +139,7 @@ export default function Header({
             onClick={() => setActiveTab('dashboard')}
             title="Go to Dashboard (F1)"
           >
-            <AlzinoLogo height={24} textColor="#FFFFFF" swooshColor="#FACC15" />
+            <AlzinoLogo height={29} textColor="#FFFDF5" swooshColor="#F2D58B" />
             <span style={{
               background: role === 'admin' ? 'rgba(169, 188, 92, 0.2)' : 'rgba(234, 179, 8, 0.2)',
               color: role === 'admin' ? '#A9BC5C' : '#FEF08A',
@@ -162,7 +163,8 @@ export default function Header({
               title="Global Search (Press ⌘K or F8)"
               style={{ 
                 width: '100%',
-                padding: '0.42rem 0.85rem', 
+                minHeight: '42px',
+                padding: '0.58rem 0.9rem',
                 fontSize: '0.8rem',
                 display: 'flex',
                 alignItems: 'center',
@@ -201,7 +203,8 @@ export default function Header({
                 background: 'rgba(52, 211, 153, 0.12)',
                 border: '1px solid rgba(52, 211, 153, 0.35)',
                 color: '#34D399',
-                padding: '0.38rem 0.65rem',
+                minHeight: '40px',
+                padding: '0.5rem 0.75rem',
                 borderRadius: 'var(--radius-sm)',
                 fontSize: '0.74rem',
                 fontWeight: 700,

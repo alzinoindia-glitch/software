@@ -14,7 +14,7 @@ import {
   ChevronDown,
   X
 } from 'lucide-react';
-import { isImeiTrackedCategory } from '../utils/customTaxonomy';
+import { getAvailableCategories, isImeiTrackedCategory, saveCustomCategory } from '../utils/customTaxonomy';
 import { getSupplierBillDocument, saveSupplierBillDocument } from '../utils/supplierBillStore';
 import { getPurchaseCostBreakdown, getSalePriceBreakdown } from '../utils/gstPricing';
 import { countUniqueSupplierBills, getNetSupplierAllocations } from '../utils/supplierAccounting';
@@ -23,9 +23,13 @@ import { findMatchingInventoryVariant } from '../utils/inventoryVariantMatch';
 import { parseSupplierOcrRows, parseSupplierPdfPages, supplierPdfOcrWordsToItems } from '../utils/supplierPdfParser';
 import { getSupplierLineIdentifiers, normalizeSupplierLineIdentifiers, parseSupplierIdentifierList, validateSupplierLineIdentifiers } from '../utils/supplierIdentifiers';
 
-const newInwardLine = () => ({ id: `LINE-${Date.now()}-${Math.random()}`, productId: '', quantity: '1', unitCost: '', unitCostIncludesGst: null, sellPrice: '', sellPriceIncludesGst: true, billGstRate: null, isNewProduct: false, newProductName: '', newProductCategory: '', newProductBrand: '', newProductHsn: '', newProductMrp: '', newProductGstRate: '', identifiers: [], imei1Values: [], imei2Values: [] });
+const newInwardLine = () => ({ id: `LINE-${Date.now()}-${Math.random()}`, productId: '', quantity: '1', unitCost: '', unitCostIncludesGst: null, sellPrice: '', sellPriceIncludesGst: true, billGstRate: null, isNewProduct: false, newProductName: '', newProductCategory: '', newProductCategoryCustom: '', newProductBrand: '', newProductHsn: '', newProductMrp: '', newProductGstRate: '', identifiers: [], imei1Values: [], imei2Values: [] });
+const getSupplierDraftCategory = line => line?.newProductCategory === '__add_custom__'
+  ? String(line?.newProductCategoryCustom || '').trim()
+  : String(line?.newProductCategory || '').trim();
 const productGstRate = product => Math.max(0, Number(product?.gstRate ?? (product?.isGst ? 18 : 0)) || 0);
 const normalizedHeader = value => String(value || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+const normalizedSupplierName = value => String(value || '').toLowerCase().replace(/\b(private limited|pvt ltd|limited|ltd)\b/g, ' ').replace(/[^a-z0-9]/g, '');
 const getCell = (row, ...names) => {
   const keys = Object.keys(row || {});
   const key = keys.find(candidate => names.includes(normalizedHeader(candidate)));
@@ -36,6 +40,35 @@ const parseGstFlag = value => {
   if (/^(yes|true|1|included|inclusive|incl|with gst)$/.test(normalized)) return true;
   if (/^(no|false|0|excluded|exclusive|excl|without gst|gst extra)$/.test(normalized)) return false;
   return null;
+};
+const inferSupplierProductCategory = (name, inventory = []) => {
+  const value = String(name || '').toLowerCase();
+  const knownCategories = [...new Set((inventory || []).map(product => String(product.category || '').trim()).filter(Boolean))];
+  const matchingCategory = pattern => knownCategories.find(category => pattern.test(category));
+  if (/\b(tv|television|led|oled)\b/.test(value)) return matchingCategory(/television|tv/i) || 'Televisions';
+  if (/\b(washing machine|refrigerator|fridge|air conditioner|\bac\b|microwave|cooler)\b/.test(value)) return matchingCategory(/appliance|home/i) || 'Home Appliances';
+  if (/\b(iphone|smartphone|mobile|oneplus|redmi|xiaomi|vivo|oppo|realme|samsung|motorola|pixel)\b/.test(value)) return matchingCategory(/mobile|smartphone/i) || 'Smartphones & 5G';
+  if (/\b(charger|cable|earbud|earphone|headphone|power bank|adapter)\b/.test(value)) return matchingCategory(/accessor/i) || 'Accessories';
+  return matchingCategory(/accessor/i) || 'General';
+};
+const SupplierIdentifierSlots = ({ line, index, category, updateInwardLine }) => {
+  const count = Math.max(1, Number.parseInt(line.quantity, 10) || 1);
+  const mobile = isImeiTrackedCategory(category);
+  const groups = mobile
+    ? [{ key: 'imei1Values', label: 'IMEI 1' }, { key: 'imei2Values', label: 'IMEI 2 (if present)' }]
+    : [{ key: 'identifiers', label: 'Serial number' }];
+  return <div style={{ gridColumn: '1 / -1', display: 'grid', gridTemplateColumns: `repeat(auto-fit, minmax(min(100%, 205px), 1fr))`, gap: 8, marginTop: 5 }}>
+    {groups.map(group => <fieldset key={group.key} style={{ minWidth: 0, margin: 0, padding: '0.45rem 0.55rem 0.55rem', border: '1px solid var(--border-color)', borderRadius: 8 }}>
+      <legend style={{ padding: '0 0.2rem', fontSize: '0.68rem', fontWeight: 700 }}>{group.label} · {count} {count === 1 ? 'unit' : 'units'}</legend>
+      <div style={{ display: 'grid', gap: 5 }}>
+        {Array.from({ length: count }, (_, slot) => <input key={slot} className="input-field" value={(line[group.key] || [])[slot] || ''} onChange={event => {
+          const values = [...(line[group.key] || [])];
+          values[slot] = event.target.value;
+          updateInwardLine(line.id, { [group.key]: values });
+        }} placeholder={`${group.label} for unit ${slot + 1}`} aria-label={`${group.label} for product ${index + 1}, unit ${slot + 1}`} />)}
+      </div>
+    </fieldset>)}
+  </div>;
 };
 const inferGstInclusionFromRow = row => {
   const entries = Object.entries(row || {}).map(([key, value]) => [normalizedHeader(key), value]);
@@ -132,6 +165,7 @@ export default function ExpenseSupplier({
   // Stock Purchase Inward state
   const [showInwardModal, setShowInwardModal] = useState(false);
   const [selectedSupplierId, setSelectedSupplierId] = useState('');
+  const [detectedSupplierDraft, setDetectedSupplierDraft] = useState(null);
   const [inwardItems, setInwardItems] = useState([newInwardLine()]);
   const [supplierProductSearch, setSupplierProductSearch] = useState({});
   const [inwardDocument, setInwardDocument] = useState(null);
@@ -147,6 +181,8 @@ export default function ExpenseSupplier({
   const [supplierPaymentMode, setSupplierPaymentMode] = useState('Cash');
   const [supplierPaymentReference, setSupplierPaymentReference] = useState('');
   const [supplierPaymentNote, setSupplierPaymentNote] = useState('');
+  const selectedInwardSupplier = suppliers.find(supplier => String(supplier.id) === String(selectedSupplierId))
+    || (detectedSupplierDraft && String(detectedSupplierDraft.id) === String(selectedSupplierId) ? detectedSupplierDraft : null);
 
   const expenseCategories = [
     'Shop Rent',
@@ -238,6 +274,33 @@ export default function ExpenseSupplier({
     setShowSupplierModal(true);
   };
 
+  const deleteSupplier = supplier => {
+    if (role !== 'admin') return;
+    const supplierId = String(supplier.id);
+    const confirmed = window.confirm(`Delete supplier “${supplier.name}”?\n\nThis permanently removes the supplier record. Choose Cancel to keep it.`);
+    if (!confirmed) return;
+
+    const hasInventoryHistory = inventory.some(product =>
+      String(product.supplierId || '') === supplierId
+      || (product.supplierPurchases || []).some(purchase => String(purchase.supplierId || '') === supplierId)
+      || (product.units || []).some(unit => String(unit.supplierId || '') === supplierId)
+    );
+    const hasSalesHistory = invoices.some(invoice =>
+      (invoice.items || []).some(line => (line.supplierAllocations || []).some(allocation => String(allocation.supplierId || '') === supplierId))
+      || (invoice.returnTransactions || []).some(entry => (entry.replacementLines || entry.replacements || []).some(line => (line.supplierAllocations || []).some(allocation => String(allocation.supplierId || '') === supplierId)))
+    );
+    const hasFinancialHistory = (supplier.purchaseBills || []).length > 0
+      || (supplier.payments || []).length > 0
+      || (supplier.khataEntries || []).length > 0
+      || Number(supplier.balancePayable || 0) > 0;
+
+    if (hasInventoryHistory || hasSalesHistory || hasFinancialHistory) {
+      alert(`“${supplier.name}” has linked bills, payments, stock, or sales history and cannot be deleted. Keep the supplier record so purchase and profit reports remain accurate.`);
+      return;
+    }
+    setSuppliers(previous => previous.filter(item => String(item.id) !== supplierId));
+  };
+
   const updateInwardLine = (lineId, updates) => setInwardItems(previous => previous.map(line => line.id === lineId ? { ...line, ...updates } : line));
 
   const editSupplierBill = (supplierId, bill) => {
@@ -253,6 +316,7 @@ export default function ExpenseSupplier({
     }));
     setEditingBillId(bill.id);
     setSelectedSupplierId(supplierId);
+    setDetectedSupplierDraft(null);
     setInwardInvoiceNumber(bill.invoiceNumber || '');
     setInwardDate(bill.date || getLocalDateString());
     setInwardItems(lines.length ? lines : [newInwardLine()]);
@@ -263,6 +327,8 @@ export default function ExpenseSupplier({
 
   const handleBillFile = async file => {
     if (!file) return;
+    if (detectedSupplierDraft?.id === selectedSupplierId) setSelectedSupplierId('');
+    setDetectedSupplierDraft(null);
     setInwardDocument(file);
     setInwardGstHint(null);
     setIsImportingBill(true);
@@ -294,17 +360,53 @@ export default function ExpenseSupplier({
             if (recoveredLines.length) parsed = { ...parsed, lines: recoveredLines };
           }
         }
+        if (parsed.supplier) {
+          const detectedSupplier = parsed.supplier;
+          const detectedGstin = String(detectedSupplier.gstin || '').replace(/\s/g, '').toUpperCase();
+          const detectedPhone = String(detectedSupplier.phone || '').replace(/\D/g, '').slice(-10);
+          const matchingSupplier = suppliers.find(supplier =>
+            (detectedGstin && String(supplier.gstin || '').replace(/\s/g, '').toUpperCase() === detectedGstin)
+            || (detectedPhone && String(supplier.phone || '').replace(/\D/g, '').slice(-10) === detectedPhone)
+            || (detectedSupplier.name && normalizedSupplierName(supplier.name) === normalizedSupplierName(detectedSupplier.name))
+          );
+          if (matchingSupplier) {
+            setSelectedSupplierId(String(matchingSupplier.id));
+            setDetectedSupplierDraft(null);
+          } else if (detectedSupplier.name || detectedGstin) {
+            const draft = {
+              id: `DRAFT-SUPP-${Date.now()}`,
+              name: detectedSupplier.name || `Supplier ${detectedGstin}`,
+              contactPerson: '',
+              phone: detectedSupplier.phone || '',
+              city: detectedSupplier.city || '',
+              gstin: detectedSupplier.gstin || '',
+              isInvoiceDetected: true
+            };
+            setDetectedSupplierDraft(draft);
+            setSelectedSupplierId(draft.id);
+          }
+        }
         const billText = recognizedPages.flat().map(item => item.str || '').join(' ');
-        const detected = parsed.includesGst ?? inferGstInclusionFromText(billText);
+        const lineGstHint = parsed.lines.find(line => line.unitCostIncludesGst !== null)?.unitCostIncludesGst;
+        const detected = parsed.includesGst ?? lineGstHint ?? inferGstInclusionFromText(billText);
         if (parsed.invoiceNumber) setInwardInvoiceNumber(parsed.invoiceNumber);
         if (parsed.invoiceDate) setInwardDate(parsed.invoiceDate);
         if (parsed.lines.length) {
           const lines = parsed.lines.map(parsedLine => {
             const product = findMatchingInventoryVariant(inventory, { name: parsedLine.name });
-            const mobile = isImeiTrackedCategory(product?.category);
+            const importedCategory = product?.category || inferSupplierProductCategory(parsedLine.name, inventory);
+            const mobile = isImeiTrackedCategory(importedCategory);
+            const lineIncludesGst = parsedLine.unitCostIncludesGst ?? detected;
+            const line = newInwardLine();
             return {
-              ...newInwardLine(),
-              productId: product?.id || '',
+              ...line,
+              productId: product?.id || `NEW-${line.id}`,
+              isNewProduct: !product,
+              newProductName: product ? '' : parsedLine.name,
+              newProductCategory: importedCategory,
+              newProductBrand: product?.brand || '',
+              newProductHsn: parsedLine.hsn || '',
+              newProductGstRate: parsedLine.gstRate == null ? '' : String(parsedLine.gstRate),
               importedName: parsedLine.name,
               importedHsn: parsedLine.hsn,
               quantity: String(parsedLine.quantity),
@@ -313,11 +415,12 @@ export default function ExpenseSupplier({
               newProductHsn: parsedLine.hsn,
               newProductGstRate: parsedLine.gstRate == null ? '' : String(parsedLine.gstRate),
               billGstRate: parsedLine.gstRate,
+              billGstAmountPerUnit: parsedLine.gstAmountPerUnit,
               identifiers: mobile ? [] : (parsedLine.identifiers || []),
               imei1Values: [...(parsedLine.imei1Values || []), ...(mobile ? (parsedLine.identifiers || []) : [])],
               imei2Values: parsedLine.imei2Values || [],
-              unitCostIncludesGst: detected,
-              gstInclusionSource: detected === null ? 'admin review required' : 'uploaded PDF'
+              unitCostIncludesGst: lineIncludesGst,
+              gstInclusionSource: lineIncludesGst === null ? 'admin review required' : 'uploaded PDF'
             };
           });
           setInwardItems(lines);
@@ -361,11 +464,20 @@ export default function ExpenseSupplier({
         const imei2Values = list(getCell(row, 'imei2'));
         const identifiers = list(getCell(row, 'serialnumbers', 'serialnumber', 'serialno', 'serial'));
         const genericIds = list(getCell(row, 'imeis'));
-        if (product && isImeiTrackedCategory(product.category) && !imei1Values.length) imei1Values = genericIds;
+        const importedCategory = product?.category || inferSupplierProductCategory(productName, inventory);
+        if (isImeiTrackedCategory(importedCategory) && !imei1Values.length) imei1Values = genericIds;
         else if (!identifiers.length) identifiers.push(...genericIds);
+        const line = newInwardLine();
+        const importedGstRate = inferGstRateFromRow(row);
         return {
-          ...newInwardLine(),
-          productId: product?.id || '',
+          ...line,
+          productId: product?.id || (productName ? `NEW-${line.id}` : ''),
+          isNewProduct: !product && Boolean(productName),
+          newProductName: product ? '' : productName,
+          newProductCategory: importedCategory,
+          newProductBrand: product?.brand || String(getCell(row, 'brand') || '').trim(),
+          newProductHsn: String(getCell(row, 'hsn', 'hsncode') || '').trim(),
+          newProductGstRate: importedGstRate == null ? '' : String(importedGstRate),
           quantity: String(Number(getCell(row, 'quantity', 'qty', 'units', 'pcs')) || 1),
           unitCost: String(Number(getCell(row, 'unitcost', 'purchasecost', 'cost', 'rate', 'purchaseprice')) || ''),
           unitCostIncludesGst: inferGstInclusionFromRow(row),
@@ -374,7 +486,7 @@ export default function ExpenseSupplier({
           imei1Values,
           imei2Values,
           importedName: productName,
-          billGstRate: inferGstRateFromRow(row)
+          billGstRate: importedGstRate
         };
       }).filter(line => line.importedName || line.productId);
       if (!lines.length) throw new Error('No product rows were found. Use Product, Quantity, and Unit Cost columns.');
@@ -391,7 +503,8 @@ export default function ExpenseSupplier({
 
   const handleStockInward = async (e) => {
     e.preventDefault();
-    if (!selectedSupplierId || !inwardItems.length) return;
+    const supplier = selectedInwardSupplier;
+    if (!supplier || !inwardItems.length) return;
     const validLines = inwardItems.map((line, index) => {
       const quantity = Number.parseInt(line.quantity, 10);
       const unitCost = Number.parseFloat(line.unitCost);
@@ -416,7 +529,7 @@ export default function ExpenseSupplier({
       const proposedProduct = {
         id: line.productId || `PROD-SUPP-${Date.now()}-${index}`,
         name: String(line.newProductName || line.importedName || '').trim(),
-        category: String(line.newProductCategory || '').trim(),
+        category: getSupplierDraftCategory(line),
         brand: String(line.newProductBrand || '').trim() || 'General',
         hsn: String(line.newProductHsn || line.importedHsn || '').trim(),
         model: String(line.newProductModel || '').trim(),
@@ -431,13 +544,13 @@ export default function ExpenseSupplier({
         stock: 0, lowStockThreshold: 2, rack: 'R-01', bin: 'B-01', locations: [],
         units: [], imeis: [], serialNumbers: [], barcodes: [], status: 'Active', isPublished: false,
         supplierId: selectedSupplierId,
-        supplierName: suppliers.find(supplier => String(supplier.id) === String(selectedSupplierId))?.name || ''
+        supplierName: supplier.name || ''
       };
       const matchedProduct = findMatchingInventoryVariant(inventory, proposedProduct);
       if (matchedProduct) return { ...normalizeSupplierLineIdentifiers(line, isImeiTrackedCategory(matchedProduct.category)), productId: matchedProduct.id, isNewProduct: false, quantity, unitCost, product: matchedProduct };
       return { ...normalizeSupplierLineIdentifiers(line, isImeiTrackedCategory(proposedProduct.category)), productId: proposedProduct.id, quantity, unitCost, product: proposedProduct };
     });
-    if (validLines.some(line => !line.product || (line.isNewProduct && (!line.product.name || !line.product.category)) || !Number.isInteger(line.quantity) || line.quantity < 1 || !Number.isFinite(line.unitCost) || line.unitCost <= 0)) {
+    if (validLines.some(line => !line.product || (line.isNewProduct && (!line.product.name || !getSupplierDraftCategory(line))) || !Number.isInteger(line.quantity) || line.quantity < 1 || !Number.isFinite(line.unitCost) || line.unitCost <= 0)) {
       alert('Choose an inventory product or enter a name and category for each new product, then enter a valid quantity and unit cost.');
       return;
     }
@@ -449,11 +562,12 @@ export default function ExpenseSupplier({
       alert('Choose whether GST is already included in each purchase cost before adding the bill.');
       return;
     }
+    validLines.filter(line => line.isNewProduct).forEach(line => saveCustomCategory(line.product.category));
     if (validLines.some(line => line.identifiers.length > line.quantity || line.imei1Values.length > line.quantity || line.imei2Values.length > line.quantity)) {
       alert('A bill line has more identifiers than received units. Check the spreadsheet quantity and serial/IMEI columns.');
       return;
     }
-    const existingSupplier = suppliers.find(s => s.id === selectedSupplierId);
+    const existingSupplier = supplier;
     const existingBill = editingBillId ? existingSupplier?.purchaseBills?.find(bill => bill.id === editingBillId) : null;
     if (editingBillId && (!existingBill || role !== 'admin')) return;
     const oldBillIdentifiers = new Set((existingBill?.lines || []).flatMap(line => getSupplierLineIdentifiers(line, isImeiTrackedCategory(inventory.find(item => String(item.id) === String(line.productId))?.category)).map(value => String(value).trim().toLowerCase())));
@@ -498,7 +612,6 @@ export default function ExpenseSupplier({
       };
     });
     const billTotal = billLines.reduce((sum, line) => sum + line.totalAmount, 0);
-    const supplier = suppliers.find(s => s.id === selectedSupplierId);
     if (existingBill && billTotal + 0.01 < Number(existingBill.paidAmount || 0)) {
       alert(`This bill already has ${Number(existingBill.paidAmount).toLocaleString('en-IN')} paid. The edited bill total cannot be lower than the amount already paid.`);
       return;
@@ -640,17 +753,24 @@ export default function ExpenseSupplier({
       };
     })]);
 
-    setSuppliers(prev => prev.map(s => s.id === selectedSupplierId ? {
-      ...s,
-      balancePayable: Math.max(0, (Number(s.balancePayable) || 0) + (billTotal - Number(existingBill?.paidAmount || 0)) - Number(existingBill?.balanceDue ?? Math.max(0, Number(existingBill?.totalAmount || 0) - Number(existingBill?.paidAmount || 0)))),
-      purchaseBills: existingBill ? (s.purchaseBills || []).map(previous => previous.id === billId ? bill : previous) : [bill, ...(s.purchaseBills || [])],
-    } : s));
+    setSuppliers(prev => {
+      const supplierExists = prev.some(item => String(item.id) === String(selectedSupplierId));
+      const updatedSupplier = {
+        ...supplier,
+        balancePayable: Math.max(0, (Number(supplier.balancePayable) || 0) + (billTotal - Number(existingBill?.paidAmount || 0)) - Number(existingBill?.balanceDue ?? Math.max(0, Number(existingBill?.totalAmount || 0) - Number(existingBill?.paidAmount || 0)))),
+        purchaseBills: existingBill ? (supplier.purchaseBills || []).map(previous => previous.id === billId ? bill : previous) : [bill, ...(supplier.purchaseBills || [])]
+      };
+      return supplierExists
+        ? prev.map(item => String(item.id) === String(selectedSupplierId) ? updatedSupplier : item)
+        : [{ ...updatedSupplier, balancePayable: bill.balanceDue, payments: updatedSupplier.payments || [] }, ...prev];
+    });
 
     alert(existingBill ? `Updated supplier bill ${invoiceNumber}. Stock and payable totals were adjusted.` : `Received ${bill.quantity} units from ${supplier?.name || 'supplier'} and recorded bill ${invoiceNumber}.`);
     setShowInwardModal(false);
     setEditingBillId('');
     setInwardItems([newInwardLine()]);
     setInwardDocument(null);
+    setDetectedSupplierDraft(null);
     setInwardGstHint(null);
     setInwardGstHint(null);
     setInwardInvoiceNumber('');
@@ -772,6 +892,7 @@ export default function ExpenseSupplier({
   }, [invoices, inventory]);
   const openInwardForSupplier = (supplierId, draftLines = []) => {
     setEditingBillId('');
+    setDetectedSupplierDraft(null);
     setSelectedSupplierId(supplierId || '');
     setInwardItems(draftLines.length ? draftLines.map(draft => {
       const product = inventory.find(item => String(item.id) === String(draft.productId));
@@ -793,6 +914,10 @@ export default function ExpenseSupplier({
   };
   const visibleSuppliers = suppliers.filter(supplier => [supplier.name, supplier.contactPerson, supplier.phone, supplier.city, supplier.gstin]
     .some(value => String(value || '').toLowerCase().includes(supplierSearch.trim().toLowerCase())));
+  const supplierCategoryOptions = [...new Set([
+    ...getAvailableCategories(inventory),
+    ...inwardItems.map(line => line.newProductCategory).filter(category => category && category !== '__add_custom__')
+  ])].sort((a, b) => a.localeCompare(b));
   const getSupplierLinkedStock = supplierId => inventory.reduce((sum, product) => {
     const sourcedUnits = (product.units || []).filter(unit => String(unit.supplierId || '') === String(supplierId)).length;
     if (sourcedUnits) return sum + sourcedUnits;
@@ -954,7 +1079,7 @@ export default function ExpenseSupplier({
             className="btn-primary"
             style={{ padding: '0.45rem 0.9rem', fontSize: '0.82rem' }}
           >
-            <Truck size={14} color="var(--accent-primary)" />
+            <Truck size={14} color="#F8F1DF" aria-hidden="true" />
             <span>Receive Stock & Add Bill</span>
           </button>}
           {activeSubTab === 'suppliers' && <button onClick={() => { setEditingSupplierId(''); setSuppName(''); setSuppContact(''); setSuppPhone(''); setSuppCity(''); setSuppGstin(''); setShowSupplierModal(true); }} className="btn-outline" style={{ fontSize: '0.82rem' }}><Plus size={14} /> Add Supplier</button>}
@@ -1011,21 +1136,37 @@ export default function ExpenseSupplier({
       {activeSubTab === 'suppliers' && (
         <>
         <div className="illoca-card" style={{ padding: '1rem' }}>
-          <h3 style={{ margin: '0 0 0.65rem', fontSize: '1rem' }}>Supplier purchasing & sell-through</h3>
-          <p style={{ margin: '0 0 0.85rem', color: 'var(--text-secondary)', fontSize: '0.78rem' }}>Use “Add bill” on a supplier to record each new invoice and inward multiple product lines. Sales are attributed from POS invoices when the received stock carries that supplier’s batch details.</p>
-          <div style={{ display: 'flex', gap: 8, marginBottom: 12, flexWrap: 'wrap' }}><input className="input-field" value={supplierSearch} onChange={event => setSupplierSearch(event.target.value)} placeholder="Search supplier name, phone, or city" style={{ maxWidth: 380, minWidth: 220 }} /><span style={{ alignSelf: 'center', color: 'var(--text-secondary)', fontSize: '0.78rem' }}>{visibleSuppliers.length} of {suppliers.length} suppliers</span></div>
-          {visibleSuppliers.length ? <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(260px,1fr))', gap: '0.7rem' }}>{visibleSuppliers.map(supplier => {
+          <div className="supplier-section-heading">
+            <div>
+              <h3 style={{ margin: '0 0 0.25rem', fontSize: '1.05rem' }}>Supplier purchasing & sell-through</h3>
+              <p style={{ margin: 0, maxWidth: 760, color: 'var(--text-secondary)', fontSize: '0.8rem', lineHeight: 1.55 }}>Track bills, stock received, units sold, and outstanding balances for each supplier.</p>
+            </div>
+            <span className="supplier-record-count">{visibleSuppliers.length} <span>of {suppliers.length} suppliers</span></span>
+          </div>
+          <div className="supplier-search-row"><label className="supplier-search-field"><Search size={16} aria-hidden="true" /><input className="input-field" value={supplierSearch} onChange={event => setSupplierSearch(event.target.value)} placeholder="Search suppliers by name, phone, or city" aria-label="Search suppliers by name, phone, or city" /></label></div>
+          {visibleSuppliers.length ? <div className="supplier-overview-grid">{visibleSuppliers.map(supplier => {
             const bills = supplier.purchaseBills || [];
             const billCount = countUniqueSupplierBills(bills);
             const unitsReceived = bills.reduce((sum, bill) => sum + Number(bill.quantity || (bill.lines || []).reduce((qty, line) => qty + Number(line.quantity || 0), 0)), 0);
             const purchaseValue = bills.reduce((sum, bill) => sum + Number(bill.totalAmount || 0), 0);
             const sales = supplierSales.get(supplier.id) || { quantity: 0, products: new Map() };
             const linkedStock = getSupplierLinkedStock(supplier.id);
-            return <article key={supplier.id} role="button" tabIndex={0} onClick={() => openSupplierProfile(supplier.id)} onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); openSupplierProfile(supplier.id); } }} style={{ padding: '0.85rem', border: '1px solid var(--border-color)', borderRadius: 12, background: 'var(--surface-primary)', cursor: 'pointer' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 }}><div><strong>{supplier.name}</strong><div style={{ color: 'var(--text-secondary)', fontSize: '0.75rem', marginTop: 3 }}>{supplier.contactPerson || 'No contact'} · {supplier.phone || 'No phone'}{supplier.city ? ` · ${supplier.city}` : ''}</div></div><div style={{ display: 'flex', gap: 5, flexShrink: 0 }}><button type="button" className="btn-outline" onClick={event => { event.stopPropagation(); editSupplier(supplier); }} style={{ padding: '0.35rem 0.5rem', fontSize: '0.74rem' }}>Edit</button><button type="button" className="btn-primary" onClick={event => { event.stopPropagation(); openInwardForSupplier(supplier.id); }} style={{ padding: '0.35rem 0.55rem', fontSize: '0.74rem' }}><Plus size={13} /> Add bill</button><ChevronDown size={16} aria-hidden="true" /></div></div>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4,1fr)', gap: 6, marginTop: 10, fontSize: '0.75rem' }}><span>Bills<strong style={{ display: 'block', fontSize: '1rem' }}>{billCount}</strong></span><span>Units received<strong style={{ display: 'block', fontSize: '1rem' }}>{unitsReceived}</strong></span><span>Linked stock<strong style={{ display: 'block', fontSize: '1rem' }}>{linkedStock}</strong></span><span>POS units sold<strong style={{ display: 'block', fontSize: '1rem' }}>{sales.quantity}</strong></span></div>
-              <div style={{ marginTop: 8, fontSize: '0.75rem', color: 'var(--text-secondary)' }}>Purchase value: <strong>₹{purchaseValue.toLocaleString('en-IN')}</strong> · Payable: <strong>₹{(Number(supplier.balancePayable) || 0).toLocaleString('en-IN')}</strong></div>
-              <div style={{ marginTop: 8, color: 'var(--accent-primary)', fontSize: '0.72rem', fontWeight: 700 }}>Open supplier bills, inventory and sales history</div>
+            return <article key={supplier.id} className="supplier-overview-card">
+              <div className="supplier-card-header">
+                <div className="supplier-card-identity"><h4>{supplier.name}</h4><p>{supplier.contactPerson || 'No contact'}{supplier.phone ? ` · ${supplier.phone}` : ''}{supplier.city ? ` · ${supplier.city}` : ''}</p></div>
+                <div className="supplier-card-actions"><button type="button" className="btn-outline" onClick={() => editSupplier(supplier)}>Edit</button><button type="button" className="btn-primary" onClick={() => openInwardForSupplier(supplier.id)}><Plus size={14} /> Add bill</button>{role === 'admin' && <button type="button" className="btn-outline supplier-delete-button" onClick={() => deleteSupplier(supplier)} title={`Delete ${supplier.name}`} aria-label={`Delete supplier ${supplier.name}`} style={{ color: 'var(--status-red)', borderColor: 'rgba(188, 67, 58, 0.45)', padding: '0.4rem' }}><Trash2 size={15} /></button>}</div>
+              </div>
+              <div className="supplier-metric-grid">
+                <div className="supplier-metric"><span>Bills</span><strong>{billCount}</strong></div>
+                <div className="supplier-metric"><span>Units received</span><strong>{unitsReceived}</strong></div>
+                <div className="supplier-metric"><span>Stock linked</span><strong>{linkedStock}</strong></div>
+                <div className="supplier-metric"><span>Units sold</span><strong>{sales.quantity}</strong></div>
+              </div>
+              <div className="supplier-financial-summary">
+                <div><span>Total purchases</span><strong>₹{purchaseValue.toLocaleString('en-IN')}</strong></div>
+                <div><span>Outstanding</span><strong className={Number(supplier.balancePayable) > 0 ? 'supplier-balance-due' : ''}>₹{(Number(supplier.balancePayable) || 0).toLocaleString('en-IN')}</strong></div>
+              </div>
+              <button type="button" className="supplier-history-link" onClick={() => openSupplierProfile(supplier.id)}>View bills, inventory & sales history <ChevronDown size={15} aria-hidden="true" /></button>
             </article>;
           })}</div> : <div style={{ color: 'var(--text-secondary)' }}>{suppliers.length ? 'No suppliers match this search.' : 'Add a supplier, then record their purchase bills here.'}</div>}
         </div>
@@ -1322,7 +1463,7 @@ export default function ExpenseSupplier({
           <form onSubmit={handleStockInward} className="illoca-card animate-fade-in supplier-inward-dialog" style={{ width: 'min(1800px, calc(100vw - 0.5rem))', maxWidth: 'min(1800px, calc(100vw - 0.5rem))', flex: '0 0 min(1800px, calc(100vw - 0.5rem))', boxSizing: 'border-box', maxHeight: '92vh', overflowY: 'auto', padding: '1.5rem', background: 'var(--surface-primary)' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.25rem', borderBottom: '1px solid var(--border-color)', paddingBottom: '0.75rem' }}>
               <h3 style={{ fontSize: '1.2rem' }}>{editingBillId ? 'Edit Supplier Bill & Stock Inward' : 'Purchase Stock Inward (From Supplier)'}</h3>
-              <button type="button" onClick={() => { setShowInwardModal(false); setEditingBillId(''); }} className="btn-outline" style={{ padding: '0.2rem 0.5rem' }}>✕</button>
+              <button type="button" onClick={() => { setShowInwardModal(false); setEditingBillId(''); }} className="btn-outline" aria-label="Close stock inward form" style={{ padding: '0.2rem 0.5rem', color: 'var(--status-red)', borderColor: 'rgba(188, 67, 58, 0.45)' }}>✕</button>
             </div>
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem', marginBottom: '1.25rem' }}>
@@ -1330,14 +1471,28 @@ export default function ExpenseSupplier({
                 <label style={{ fontSize: '0.75rem', fontWeight: 600, display: 'block', marginBottom: '0.25rem' }}>Select Supplier</label>
                 <select 
                   value={selectedSupplierId} 
-                  onChange={(e) => setSelectedSupplierId(e.target.value)}
+                  onChange={(e) => {
+                    const value = e.target.value;
+                    if (value !== detectedSupplierDraft?.id) setDetectedSupplierDraft(null);
+                    setSelectedSupplierId(value);
+                  }}
                   required
                   disabled={Boolean(editingBillId)}
                   className="input-field"
                 >
                   <option value="">-- Choose Supplier --</option>
                   {suppliers.map(s => <option key={s.id} value={s.id}>{s.name} ({s.city})</option>)}
+                  {detectedSupplierDraft && <option value={detectedSupplierDraft.id}>{detectedSupplierDraft.name || 'Detected supplier'} · New from invoice</option>}
                 </select>
+                {selectedInwardSupplier && <div className="illoca-card" style={{ marginTop: 7, padding: '0.65rem 0.75rem', background: 'var(--bg-main)', fontSize: '0.72rem' }}>
+                  <strong style={{ display: 'block', marginBottom: 4 }}>{detectedSupplierDraft?.id === selectedSupplierId ? 'Supplier detected on invoice · will be saved with this bill' : 'Selected supplier'}</strong>
+                  {detectedSupplierDraft?.id === selectedSupplierId ? <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(180px,1fr))', gap: 6 }}>
+                    <input className="input-field" value={detectedSupplierDraft.name} onChange={event => setDetectedSupplierDraft(previous => ({ ...previous, name: event.target.value }))} placeholder="Supplier name *" aria-label="Invoice supplier name" required />
+                    <input className="input-field" value={detectedSupplierDraft.gstin} onChange={event => setDetectedSupplierDraft(previous => ({ ...previous, gstin: event.target.value.toUpperCase() }))} placeholder="GSTIN" aria-label="Invoice supplier GSTIN" />
+                    <input className="input-field" value={detectedSupplierDraft.phone} onChange={event => setDetectedSupplierDraft(previous => ({ ...previous, phone: event.target.value }))} placeholder="Phone" aria-label="Invoice supplier phone" />
+                    <input className="input-field" value={detectedSupplierDraft.city} onChange={event => setDetectedSupplierDraft(previous => ({ ...previous, city: event.target.value }))} placeholder="City / address" aria-label="Invoice supplier city" />
+                  </div> : <div>{[selectedInwardSupplier.name, selectedInwardSupplier.gstin, selectedInwardSupplier.phone, selectedInwardSupplier.city].filter(Boolean).join(' · ') || 'Supplier details not recorded'}</div>}
+                </div>}
               </div>
 
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem' }}>
@@ -1368,9 +1523,10 @@ export default function ExpenseSupplier({
                 {inwardItems.map((line, index) => (
                   <div key={line.id} className="illoca-card supplier-inward-line" style={{ padding: '0.7rem', display: 'grid', gridTemplateColumns: 'minmax(280px, 2fr) minmax(90px, 0.6fr) minmax(180px, 1.1fr) minmax(160px, 0.9fr) auto', gap: '0.5rem', alignItems: 'end' }}>
                     <div style={{ position: 'relative', minWidth: 0 }}>
-                      <label style={{ fontSize: '0.7rem', fontWeight: 600 }}>Search inventory product {index + 1} *</label>
+                      <label style={{ fontSize: '0.7rem', fontWeight: 600 }}>{line.isNewProduct && line.importedName ? `Product name ${index + 1} *` : `Search inventory product ${index + 1} *`}</label>
                       {(() => {
                         const selectedProduct = inventory.find(product => String(product.id) === String(line.productId));
+                        if (line.isNewProduct && line.importedName) return <input className="input-field" required value={line.newProductName || ''} onChange={event => updateInwardLine(line.id, { newProductName: event.target.value })} aria-label={`Product name ${index + 1}`} />;
                         const query = supplierProductSearch[line.id] ?? '';
                         const searchText = query.trim().toLowerCase();
                         const matchingProducts = inventory.filter(product => {
@@ -1400,7 +1556,7 @@ export default function ExpenseSupplier({
                         return <>
                           <input
                             className="input-field"
-                            value={supplierProductSearch[line.id] ?? (selectedProduct && !line.isNewProduct ? `${selectedProduct.brand || ''} ${selectedProduct.name || ''}`.trim() : '')}
+                            value={supplierProductSearch[line.id] ?? (line.isNewProduct ? line.newProductName : selectedProduct ? `${selectedProduct.brand || ''} ${selectedProduct.name || ''}`.trim() : '')}
                             onChange={event => {
                               setSupplierProductSearch(previous => ({ ...previous, [line.id]: event.target.value }));
                               if (!event.target.value) updateInwardLine(line.id, { productId: '', isNewProduct: false });
@@ -1414,7 +1570,7 @@ export default function ExpenseSupplier({
                             required={!line.isNewProduct && !line.productId}
                             aria-label={`Search inventory product ${index + 1}`}
                           />
-                          {searchText && !line.isNewProduct && <div style={{ position: 'absolute', zIndex: 30, top: '100%', left: 0, right: 0, maxHeight: 260, overflowY: 'auto', background: 'var(--card-bg, #fff)', border: '1px solid var(--border-color)', borderRadius: 8, boxShadow: '0 8px 24px rgba(0,0,0,.16)' }}>
+                          {searchText && <div style={{ position: 'absolute', zIndex: 30, top: '100%', left: 0, right: 0, maxHeight: 260, overflowY: 'auto', background: 'var(--card-bg, #fff)', border: '1px solid var(--border-color)', borderRadius: 8, boxShadow: '0 8px 24px rgba(0,0,0,.16)' }}>
                             {matchingProducts.length ? matchingProducts.map(product => {
                               const purchase = getSupplierPurchase(product);
                               const purchaseSupplier = purchase?.supplierName || suppliers.find(supplier => String(supplier.id) === String(purchase?.supplierId))?.name;
@@ -1424,40 +1580,38 @@ export default function ExpenseSupplier({
                                   Stock {product.stock ?? 0}{purchaseSupplier ? ` · From ${purchaseSupplier} · Last rate ₹${Number(purchase?.unitCost || 0).toLocaleString('en-IN')}` : ' · No purchase history for this supplier'}
                                 </span>
                               </button>;
-                            }) : <div style={{ padding: '0.65rem', fontSize: '0.75rem', color: 'var(--text-secondary)' }}>No matching inventory product. You can add this as a new product below.</div>}
+                            }) : <div style={{ padding: '0.65rem', fontSize: '0.75rem', color: 'var(--text-secondary)' }}>{line.isNewProduct ? 'No existing match. This invoice item will be created in inventory when you receive the bill.' : 'No matching inventory product. Add it as a new product below.'}</div>}
                           </div>}
                         </>;
                       })()}
                       {line.productId && !line.isNewProduct && <button type="button" className="btn-outline" onClick={() => { updateInwardLine(line.id, { productId: '', isNewProduct: false }); setSupplierProductSearch(previous => { const next = { ...previous }; delete next[line.id]; return next; }); }} style={{ marginTop: 4, padding: '0.25rem 0.45rem', fontSize: '0.68rem' }}>Clear selection</button>}
-                      <button type="button" className="btn-outline" onClick={() => {
+                      {!line.importedName && <button type="button" className="btn-outline" onClick={() => {
                         updateInwardLine(line.id, { productId: `NEW-${line.id}`, isNewProduct: true, sellPriceIncludesGst: true });
                         setSupplierProductSearch(previous => ({ ...previous, [line.id]: '' }));
-                      }} style={{ marginTop: 4, padding: '0.25rem 0.45rem', fontSize: '0.68rem' }}>＋ Add a new product</button>
-                      {line.importedName && <div style={{ fontSize: '0.64rem', color: 'var(--text-secondary)', marginTop: 3 }}>From invoice: {line.importedName}{line.importedHsn ? ` · HSN ${line.importedHsn}` : ''}</div>}
+                      }} style={{ marginTop: 4, padding: '0.25rem 0.45rem', fontSize: '0.68rem' }}>＋ Add a new product</button>}
                       {line.isNewProduct && <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2,minmax(0,1fr))', gap: 6, marginTop: 6 }}>
-                        <input className="input-field" value={line.newProductName} onChange={event => updateInwardLine(line.id, { newProductName: event.target.value })} placeholder="Product name *" required aria-label={`New product ${index + 1} name`} />
-                        <input className="input-field" value={line.newProductCategory} onChange={event => updateInwardLine(line.id, { newProductCategory: event.target.value })} placeholder="Category * (e.g. Accessories)" required aria-label={`New product ${index + 1} category`} />
+                        {!line.importedName && <input className="input-field" value={line.newProductName} onChange={event => updateInwardLine(line.id, { newProductName: event.target.value })} placeholder="Product name *" required aria-label={`New product ${index + 1} name`} />}
+                        <select className="input-field" value={line.newProductCategory} onChange={event => updateInwardLine(line.id, { newProductCategory: event.target.value, newProductCategoryCustom: '' })} required aria-label={`New product ${index + 1} category`}>
+                          <option value="">Choose category *</option>
+                          {supplierCategoryOptions.map(category => <option key={category} value={category}>{category}</option>)}
+                          <option value="__add_custom__">Other · Add new category</option>
+                        </select>
+                        {line.newProductCategory === '__add_custom__' && <input className="input-field" value={line.newProductCategoryCustom || ''} onChange={event => updateInwardLine(line.id, { newProductCategoryCustom: event.target.value })} onBlur={event => {
+                          const category = event.target.value.trim();
+                          if (!category) return;
+                          saveCustomCategory(category);
+                          updateInwardLine(line.id, { newProductCategory: category, newProductCategoryCustom: '' });
+                        }} onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); event.currentTarget.blur(); } }} placeholder="Type new category name *" required aria-label={`New category name for product ${index + 1}`} />}
                         <input className="input-field" value={line.newProductBrand} onChange={event => updateInwardLine(line.id, { newProductBrand: event.target.value })} placeholder="Brand (optional)" aria-label={`New product ${index + 1} brand`} />
                         <input className="input-field" type="text" inputMode="numeric" maxLength={8} value={line.newProductHsn || ''} onChange={event => updateInwardLine(line.id, { newProductHsn: event.target.value.replace(/\D/g, '').slice(0, 8) })} placeholder="HSN code (optional)" aria-label={`New product ${index + 1} HSN code`} />
                         <select className="input-field" value={line.newProductGstRate} onChange={event => updateInwardLine(line.id, { newProductGstRate: event.target.value })} aria-label={`New product ${index + 1} GST rate`} required><option value="">Choose GST rate *</option><option value="0">Non-GST</option><option value="5">5% GST</option><option value="12">12% GST</option><option value="18">18% GST</option><option value="28">28% GST</option></select>
-                        <textarea className="input-field" value={isImeiTrackedCategory(line.newProductCategory) ? (line.imei1Values.length ? line.imei1Values : line.identifiers).join('\n') : (line.identifiers.length ? line.identifiers : line.imei1Values).join('\n')} onChange={event => {
-                          const values = parseSupplierIdentifierList(event.target.value);
-                          updateInwardLine(line.id, isImeiTrackedCategory(line.newProductCategory) ? { imei1Values: values, identifiers: [] } : { identifiers: values, imei1Values: [] });
-                        }} placeholder={isImeiTrackedCategory(line.newProductCategory) ? 'IMEI 1 per unit, one per line (optional)' : 'Serial numbers, one per line (optional)'} aria-label={`New product ${index + 1} identifiers`} rows={2} style={{ gridColumn: '1 / -1' }} />
+                        <SupplierIdentifierSlots line={line} index={index} category={getSupplierDraftCategory(line)} updateInwardLine={updateInwardLine} />
                       </div>}
                       {line.productId && !line.isNewProduct && (() => {
                         const product = inventory.find(item => String(item.id) === String(line.productId));
                         const mobile = isImeiTrackedCategory(product?.category);
                         return <div style={{ marginTop: 7 }}>
-                          <label style={{ fontSize: '0.68rem', fontWeight: 600, display: 'block' }}>{mobile ? 'IMEI 1 per unit (optional)' : 'Serial number per unit (optional)'}</label>
-                          <textarea className="input-field" value={mobile ? line.imei1Values.join('\n') : line.identifiers.join('\n')} onChange={event => {
-                            const values = parseSupplierIdentifierList(event.target.value);
-                            updateInwardLine(line.id, mobile ? { imei1Values: values } : { identifiers: values });
-                          }} placeholder={mobile ? `Up to ${Number(line.quantity) || 1} IMEIs; leave blank if not listed on bill` : `Up to ${Number(line.quantity) || 1} serial numbers; optional`} aria-label={`${mobile ? 'IMEI' : 'Serial number'} identifiers for product ${index + 1}`} rows={2} />
-                          {mobile && <>
-                            <label style={{ fontSize: '0.68rem', fontWeight: 600, display: 'block', marginTop: 5 }}>IMEI 2 per unit (if present)</label>
-                            <textarea className="input-field" value={line.imei2Values.join('\n')} onChange={event => updateInwardLine(line.id, { imei2Values: parseSupplierIdentifierList(event.target.value) })} placeholder="Optional second IMEI for dual-SIM phones" aria-label={`Second IMEI identifiers for product ${index + 1}`} rows={2} />
-                          </>}
+                          <SupplierIdentifierSlots line={line} index={index} category={product?.category} updateInwardLine={updateInwardLine} />
                         </div>;
                       })()}
                     </div>
@@ -1466,7 +1620,7 @@ export default function ExpenseSupplier({
                       <input type="number" min="1" step="1" value={line.quantity} onChange={event => updateInwardLine(line.id, { quantity: event.target.value })} required className="input-field" />
                     </div>
                     <div>
-                      <label style={{ fontSize: '0.7rem', fontWeight: 600 }}>Supplier unit cost ₹ *</label>
+                      <label style={{ fontSize: '0.7rem', fontWeight: 600 }}>Supplier unit cost (as billed) ₹ *</label>
                       <input type="number" min="0.01" step="0.01" value={line.unitCost} onChange={event => updateInwardLine(line.id, { unitCost: event.target.value })} required className="input-field" />
                       {(() => {
                         const storedProduct = line.isNewProduct
@@ -1493,8 +1647,21 @@ export default function ExpenseSupplier({
                               <option value="extra">Add GST to unit cost</option>
                             </select>
                             <div style={{ fontSize: '0.62rem', color: 'var(--text-muted)', marginTop: 3 }}>{line.gstInclusionSource === 'uploaded spreadsheet' || line.gstInclusionSource === 'uploaded PDF' || line.gstInclusionSource === 'uploaded bill' ? `Suggested from ${line.gstInclusionSource}; verify against invoice.` : line.gstInclusionSource === 'product setting' ? 'Prefilled from this product’s last purchase; change to match this invoice.' : 'Choose according to the supplier invoice.'}</div>
-                            {Number(line.unitCost) > 0 && <div style={{ fontSize: '0.66rem', color: 'var(--text-secondary)', marginTop: 3 }}>Cost before GST ₹{cost.taxable.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} + supplier GST ₹{cost.gst.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} = inventory cost / unit ₹{cost.gross.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} · Qty total ₹{(cost.gross * (Number(line.quantity) || 0)).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>}
-                          </> : <div style={{ fontSize: '0.62rem', color: 'var(--text-muted)', marginTop: 4 }}>No GST applies to this product.</div>}
+                            {Number(line.unitCost) > 0 && <div style={{ marginTop: 6, padding: '0.55rem 0.65rem', border: '1px solid #E5D8B6', borderRadius: 8, background: '#FFF9E8', color: '#34423C' }}>
+                              <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                                <strong style={{ fontSize: '0.72rem' }}>GST on this bill · {rate}%{line.billGstRate != null ? ' · detected' : ''}</strong>
+                                {line.unitCostIncludesGst !== null && <span style={{ fontSize: '0.64rem', color: '#0C5B43', fontWeight: 700 }}>{line.unitCostIncludesGst ? 'Included in supplier cost' : 'Added to supplier cost'}</span>}
+                              </div>
+                              {line.unitCostIncludesGst === null
+                                ? <div style={{ fontSize: '0.67rem', marginTop: 3 }}>GST rate found; confirm whether the billed unit cost includes GST to calculate the amount accurately.</div>
+                                : <>
+                                  <div style={{ fontSize: '0.72rem', fontWeight: 800, marginTop: 3 }}>₹{cost.gst.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} GST / unit · ₹{(cost.gst * (Number(line.quantity) || 0)).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} GST on {Number(line.quantity) || 0} units</div>
+                                  <div style={{ fontSize: '0.63rem', color: 'var(--text-secondary)', marginTop: 2 }}>Taxable cost ₹{cost.taxable.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} + GST ₹{cost.gst.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} = landed cost ₹{cost.gross.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} per unit</div>
+                                </>}
+                            </div>}
+                          </> : line.isNewProduct && line.newProductGstRate === ''
+                            ? <div style={{ fontSize: '0.62rem', color: 'var(--status-orange, #A45C19)', marginTop: 4 }}>Choose the product GST rate above. GST and landed cost will be calculated separately.</div>
+                            : <div style={{ fontSize: '0.62rem', color: 'var(--text-muted)', marginTop: 4 }}>No GST applies to this product.</div>}
                         </>;
                       })()}
                     </div>

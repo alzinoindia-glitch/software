@@ -7,16 +7,18 @@ import React from 'react';
  */
 export default function AlzinoLogo({ 
   height = 26, 
+  markScale = 1,
+  wordmarkScale = 1,
   textColor = '#FFFFFF', 
   swooshColor = '#FACC15',
   style = {},
   className = ''
 }) {
-  const iconHeight = height;
-  const iconWidth = Math.round(height * 0.96); // aspect ratio for 'A'
+  const iconHeight = Math.round(height * markScale);
+  const iconWidth = Math.round(height * 0.96 * markScale); // aspect ratio for 'A'
   // The SVG mark includes transparent viewBox padding. Slightly enlarge the
   // wordmark so its visible capital height aligns with the visible A mark.
-  const fontSize = Math.round(height * 1.14);
+  const fontSize = Math.round(height * 1.14 * wordmarkScale);
 
   return (
     <div 

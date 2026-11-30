@@ -3,6 +3,7 @@ import React, { useState, useMemo } from 'react';
 import { hasInvoiceStockChanges, reconcileCustomerAfterInvoiceEdit } from '../utils/invoiceEditAccounting';
 import { applySaleDiscount, getSalePriceBreakdown } from '../utils/gstPricing';
 import { getInvoiceProfitSummary } from '../utils/profitAccounting';
+import { isImeiTrackedCategory } from '../utils/customTaxonomy';
 import { 
   FileText, 
   Search, 
@@ -31,9 +32,15 @@ import {
 } from 'lucide-react';
 
 const isMobileStockCategory = category => {
-  const value = String(category || '').trim().toLowerCase();
-  return ['new mobiles', 'used mobiles', 'feature phones', 'mobile', 'mobiles'].includes(value) || /smartphone|feature phone|handset/.test(value);
+  return isImeiTrackedCategory(category);
 };
+
+const getInvoiceItemIdentifiers = item => [...new Set([
+  ...(Array.isArray(item?.imeis) ? item.imeis : []),
+  ...(Array.isArray(item?.serialNumbers) ? item.serialNumbers : []),
+  item?.imei1, item?.imei2, item?.serialNumber,
+  ...(Array.isArray(item?.soldUnitRecords) ? item.soldUnitRecords.flatMap(unit => [unit.imei1, unit.imei2, unit.imei, unit.serialNumber, unit.barcode ? '' : unit.identifier]) : [])
+].map(value => String(value || '').trim()).filter(Boolean))];
 
 export default function InvoicesHub({ 
   invoices = [], 
@@ -140,7 +147,7 @@ export default function InvoicesHub({
         inv.splitDetails ? `split cash ${inv.splitDetails.cashAmount || ''} upi ${inv.splitDetails.upiAmount || ''} ${inv.splitDetails.upiTxnRef || ''}` : '',
         inv.notes || '',
         inv.warrantyNotes || '',
-        ...(inv.items || []).map(it => `${it.name} ${it.imeis ? it.imeis.join(' ') : ''} ${it.warranty || ''}`),
+        ...(inv.items || []).map(it => `${it.name} ${getInvoiceItemIdentifiers(it).join(' ')} ${it.warranty || ''}`),
         ...(inv.returnTransactions || []).filter(entry => entry.status !== 'voided').map(entry => `${entry.type} return replacement ${entry.originalProductName || ''} ${entry.replacements?.map(line => line.productName).join(' ') || entry.replacement?.productName || ''}`)
       ].join(' ').toLowerCase();
 
@@ -325,7 +332,7 @@ export default function InvoicesHub({
         <td style="padding: 8px; border-bottom: 1px solid #e2e8f0; text-align: center;">${idx + 1}</td>
         <td style="padding: 8px; border-bottom: 1px solid #e2e8f0;">
           <strong style="color: #0f172a;">${it.name}</strong>
-          ${it.imeis && it.imeis.length > 0 ? `<div style="font-size: 11px; color: #64748b; font-family: monospace;">${isMobileStockCategory(it.category) ? 'IMEI' : 'Serial No.'}: ${it.imeis.join(', ')}</div>` : ''}
+          ${getInvoiceItemIdentifiers(it).length > 0 ? `<div style="font-size: 11px; color: #64748b; font-family: monospace;">${isMobileStockCategory(it.category) ? 'IMEI' : 'Serial No.'}: ${getInvoiceItemIdentifiers(it).join(', ')}</div>` : ''}
           ${it.warranty ? `<div style="font-size: 11px; color: #4338ca;">🛡️ Warranty: ${it.warranty}</div>` : ''}
         </td>
         <td style="padding: 8px; border-bottom: 1px solid #e2e8f0; text-align: center;">${it.qty || 1}</td>
@@ -807,9 +814,9 @@ export default function InvoicesHub({
                             <div style={{ fontWeight: 600, fontSize: '0.8rem' }}>
                               {it.name} <span style={{ color: 'var(--text-muted)' }}>x{it.qty}</span>
                             </div>
-                            {it.imeis && it.imeis.length > 0 && (
+                            {getInvoiceItemIdentifiers(it).length > 0 && (
                               <div style={{ fontSize: '0.7rem', color: 'var(--text-secondary)', fontFamily: 'var(--font-mono)' }}>
-                                IMEI/Ref: {it.imeis.join(', ')}
+                                {isMobileStockCategory(it.category) ? 'IMEI' : 'Serial No.'}: {getInvoiceItemIdentifiers(it).join(', ')}
                               </div>
                             )}
                             {it.warranty && (
@@ -1419,9 +1426,9 @@ export default function InvoicesHub({
                         <td style={{ padding: '0.55rem 0.65rem', textAlign: 'center', color: 'var(--text-muted)' }}>{idx + 1}</td>
                         <td style={{ padding: '0.55rem 0.65rem' }}>
                           <strong style={{ display: 'block', fontSize: '0.85rem' }}>{it.name}</strong>
-                          {it.imeis && it.imeis.length > 0 && (
+                          {getInvoiceItemIdentifiers(it).length > 0 && (
                             <span style={{ fontSize: '0.7rem', color: 'var(--text-muted)', fontFamily: 'var(--font-mono)' }}>
-                              {isMobileStockCategory(it.category) ? 'IMEI' : 'Serial No.'}: {it.imeis.join(', ')}
+                              {isMobileStockCategory(it.category) ? 'IMEI' : 'Serial No.'}: {getInvoiceItemIdentifiers(it).join(', ')}
                             </span>
                           )}
                           {it.warranty && (

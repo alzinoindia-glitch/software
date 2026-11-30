@@ -966,7 +966,13 @@ export default function PosBilling({
         category: item.category,
         hsn: item.hsn,
         qty: item.qty,
-        imeis: item.selectedImeis,
+        // Keep the exact sold unit identifiers on the invoice. selectedImeis
+        // only contains phone IMEIs; serial-tracked appliances arrive in the
+        // sold-unit cost records instead.
+        imeis: [...new Set([
+          ...(item.selectedImeis || []),
+          ...(cost.soldUnitRecords || []).flatMap(unit => [unit.imei1, unit.imei2, unit.imei, unit.serialNumber])
+        ].map(value => String(value || '').trim()).filter(Boolean))],
         rate: item.rate,
         priceIncludesGst: linePriceIncludesGst,
         buyPrice: cost.averageUnitCost,

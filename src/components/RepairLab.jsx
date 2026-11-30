@@ -857,9 +857,9 @@ export default function RepairLab({
           return (
             <div 
               key={job.recordId || `${job.jobId}-${jobIndex}`}
-              className="illoca-card" 
+              className="illoca-card repair-job-card"
               style={{ 
-                padding: '1.1rem',
+                padding: '0.85rem',
                 display: 'flex',
                 flexDirection: 'column',
                 justifyContent: 'space-between',
@@ -874,14 +874,10 @@ export default function RepairLab({
                 {/* Header */}
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.6rem' }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
-                    <span className="mono-tag" style={{ fontSize: '0.8rem' }}>
+                    <span className="mono-tag" style={{ fontSize: '0.74rem' }}>
                       {job.jobId}
                     </span>
-                    {job.qcPassed && (
-                      <span className="mono-tag chip-green" style={{ fontSize: '0.68rem', fontWeight: 800 }}>
-                        ✓ QC PASSED
-                      </span>
-                    )}
+                    {job.qcPassed && <span className="mono-tag chip-green" style={{ fontSize: '0.64rem', fontWeight: 800 }}>✓ QC</span>}
                     {isBilled && (
                       <span className="mono-tag" style={{ background: 'var(--status-green-bg)', color: 'var(--status-green)', fontSize: '0.7rem', fontWeight: 700 }}>
                         ✓ {job.invoiceNo}
@@ -922,39 +918,26 @@ export default function RepairLab({
                 </div>
 
                 {/* Device & Customer Info */}
-                <div style={{ marginBottom: '0.6rem' }}>
-                  <h4 style={{ fontSize: '1.05rem', marginBottom: '0.2rem', fontWeight: 800 }}>
+                <div style={{ marginBottom: '0.45rem' }}>
+                  <h4 style={{ fontSize: '0.98rem', marginBottom: '0.2rem', fontWeight: 800 }}>
                     {job.deviceModel} {job.color ? `(${job.color})` : ''}
                   </h4>
-                  <div style={{ fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
-                    Customer: <strong style={{ color: 'var(--text-primary)' }}>{job.customerName}</strong> ({job.customerMobile})
+                  <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
+                    <strong style={{ color: 'var(--text-primary)' }}>{job.customerName}</strong>{job.customerMobile ? ` · ${job.customerMobile}` : ''}
                   </div>
-                  <div style={{ fontSize: '0.74rem', color: 'var(--text-muted)' }}>
-                    Intake: {job.date} | Tech: {job.technician}
+                  <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>
+                    {job.date}{job.technician ? ` · ${job.technician}` : ''}
                   </div>
                 </div>
 
                 {/* Lock info */}
                 {job.screenLock && (
-                  <div style={{ 
-                    background: 'var(--surface-primary)', 
-                    padding: '0.35rem 0.6rem', 
-                    borderRadius: '4px', 
-                    fontSize: '0.75rem', 
-                    display: 'flex', 
-                    alignItems: 'center', 
-                    gap: '0.4rem',
-                    marginBottom: '0.6rem',
-                    fontFamily: 'var(--font-mono)'
-                  }}>
-                    <Lock size={12} color="var(--accent-primary)" />
-                    <span>Lock: {job.screenLock}</span>
-                  </div>
+                  <details className="repair-card-details"><summary><Lock size={12} aria-hidden="true" /> Device lock</summary><span>{job.screenLock}</span></details>
                 )}
 
                 {/* Issues Badges */}
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.3rem', marginBottom: '0.75rem' }}>
-                  {job.issues.map((iss, i) => (
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.3rem', marginBottom: '0.45rem' }}>
+                  {job.issues.slice(0, 2).map((iss, i) => (
                     <span key={i} style={{
                       fontSize: '0.72rem',
                       padding: '0.15rem 0.45rem',
@@ -965,22 +948,21 @@ export default function RepairLab({
                       {iss}
                     </span>
                   ))}
+                  {job.issues.length > 2 && <span className="repair-issue-more">+{job.issues.length - 2}</span>}
                 </div>
 
                 {/* Notes */}
                 {job.technicianNotes && (
-                  <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', fontStyle: 'italic', marginBottom: '0.75rem' }}>
-                    "{job.technicianNotes}"
-                  </div>
+                  <details className="repair-card-details"><summary>Technician note</summary><span>{job.technicianNotes}</span></details>
                 )}
               </div>
 
               {/* Financial & Actions */}
               <div style={{ borderTop: '1px solid var(--border-color)', paddingTop: '0.75rem' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.65rem', flexWrap: 'wrap', gap: '0.35rem' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem', flexWrap: 'wrap', gap: '0.35rem' }}>
                   <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '0.35rem' }}>
                     {isBilled ? (
-                      <span style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>Bill: ₹{Number(linkedInvoice.grandTotal || linkedInvoice.total || job.billedAt || 0).toLocaleString('en-IN')}</span>
+                      <span style={{ fontSize: '0.74rem', color: 'var(--text-secondary)' }}>Bill ₹{Number(linkedInvoice.grandTotal || linkedInvoice.total || job.billedAt || 0).toLocaleString('en-IN')}</span>
                     ) : job.costInformedAfterChecking ? (
                       <button
                         type="button"
@@ -1000,12 +982,12 @@ export default function RepairLab({
                         }}
                         title="Click to enter agreed cost once device has been checked by technician"
                       >
-                        🔍 Informed after checking (Set ₹)
+                        🔍 Set final amount
                       </button>
                     ) : (
                       <span style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>Est: ₹{job.estimatedCost}</span>
                     )}
-                    <span style={{ fontSize: '0.75rem', color: 'var(--status-green)' }}>Paid: ₹{Number(linkedInvoice?.paidAmount ?? job.advancePaid) || 0}</span>
+                    <span style={{ fontSize: '0.74rem', color: 'var(--status-green)' }}>Paid ₹{Number(linkedInvoice?.paidAmount ?? job.advancePaid) || 0}</span>
                   </div>
                   <div>
                     <span style={{ 
@@ -1015,8 +997,8 @@ export default function RepairLab({
                       color: !isBilled && job.costInformedAfterChecking ? '#D97706' : (repairDue > 0 ? 'var(--status-red)' : 'var(--status-green)')
                     }}>
                       {!isBilled
-                        ? (job.costInformedAfterChecking ? 'Final amount: After check' : `Estimated balance: ₹${repairDue.toLocaleString('en-IN')}`)
-                        : repairDue > 0 ? `Payment pending: ₹${repairDue.toLocaleString('en-IN')}` : 'Payment: Paid'}
+                        ? (job.costInformedAfterChecking ? 'After check' : `Due ₹${repairDue.toLocaleString('en-IN')}`)
+                        : repairDue > 0 ? `Due ₹${repairDue.toLocaleString('en-IN')}` : 'Paid'}
                     </span>
                   </div>
                 </div>
@@ -1024,8 +1006,8 @@ export default function RepairLab({
                 {/* Action Buttons Row with Generate Bill */}
                 <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
                   {role === 'admin' && (
-                    <button type="button" onClick={() => openRepairEdit(job)} className="btn-outline" style={{ padding: '0.4rem 0.65rem', fontSize: '0.78rem' }}>
-                      Edit Job
+                    <button type="button" onClick={() => openRepairEdit(job)} className="btn-outline" style={{ padding: '0.4rem 0.65rem', fontSize: '0.75rem' }}>
+                      Edit
                     </button>
                   )}
                   {/* GENERATE BILL BUTTON (PRE-FILLED WITH CUSTOMER & DEVICE) */}
@@ -1044,7 +1026,7 @@ export default function RepairLab({
                     title={isBilled ? 'Open the existing repair invoice for printing' : 'Generate official repair invoice with custom final price & warranty'}
                   >
                     <Receipt size={14} />
-                    <span>{isBilled ? 'Print Existing Bill' : 'Generate Bill'}</span>
+                    <span>{isBilled ? 'Bill' : 'Generate Bill'}</span>
                   </button>
 
                   <button
@@ -1063,7 +1045,7 @@ export default function RepairLab({
                     title="Pre-delivery Quality & Functional Checklist"
                   >
                     <ShieldCheck size={13} />
-                    <span>{job.qcPassed ? 'QC OK' : 'QC Check'}</span>
+                    <span>{job.qcPassed ? 'QC OK' : 'QC'}</span>
                   </button>
 
                   <button

@@ -798,7 +798,7 @@ export default function CustomerStorefront({
               onClick={() => { setSelectedCategory('all'); setSearchTerm(''); }}
               style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', cursor: 'pointer' }}
             >
-              <AlzinoLogo height={34} textColor="#0C5B43" swooshColor="#EAB308" />
+              <AlzinoLogo height={34} markScale={1.22} wordmarkScale={0.96} textColor="#0C5B43" swooshColor="#EAB308" />
             </div>
             <div className="storefront-mobile-contact-actions" aria-label="Contact ALZINO">
               <a
@@ -1050,7 +1050,9 @@ export default function CustomerStorefront({
             .storefront-mobile-contact-actions { display: flex !important; align-items: center; gap: 0.4rem; flex-shrink: 0; }
             .storefront-mobile-whatsapp-link { width: 36px; height: 36px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; background: #25D366; color: #FFFFFF; text-decoration: none; box-shadow: 0 2px 6px rgba(37,211,102,0.25); }
             .storefront-mobile-call-link { min-height: 36px; padding: 0 0.5rem; border-radius: 10px; display: inline-flex; align-items: center; justify-content: center; gap: 0.3rem; background: #F3F4F6; color: #0C5B43; text-decoration: none; font-size: 0.7rem; line-height: 1; font-weight: 800; white-space: nowrap; }
-            .storefront-mobile-category-select { display: block !important; width: 100%; margin-bottom: 0.75rem; padding: 0.7rem 0.8rem; border: 1px solid #D1D5DB; border-radius: 10px; background: #FFFFFF; color: #1F2937; font-size: 0.9rem; font-weight: 700; }
+            .storefront-mobile-category-select { display: block !important; width: 100%; min-height: 46px; box-sizing: border-box; margin-bottom: 0.75rem; padding: 0.7rem 2.4rem 0.7rem 0.8rem; border: 1px solid #D1D5DB; border-radius: 10px; background: #FFFFFF; color: #1F2937; font-size: 0.9rem; font-weight: 700; }
+            .storefront-sort-control { width: 100%; box-sizing: border-box; justify-content: space-between !important; margin-top: 0.15rem; }
+            .storefront-sort-control select { flex: 1; min-width: 0; max-width: 250px; min-height: 44px; }
             .storefront-category-pills { display: none !important; }
             .storefront-mobile-bottom-nav { display: flex !important; }
             .storefront-mobile-more-menu { display: block; }
@@ -1387,11 +1389,12 @@ export default function CustomerStorefront({
             </span>
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+          <div className="storefront-sort-control" style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
             <span style={{ fontSize: '0.75rem', color: '#6B7280', fontWeight: 600 }}>Sort by:</span>
             <select
               value={sortBy}
               onChange={(e) => setSortBy(e.target.value)}
+              aria-label="Sort products"
               style={{
                 padding: '0.45rem 0.75rem',
                 backgroundColor: '#FFFFFF',
@@ -2108,7 +2111,7 @@ export default function CustomerStorefront({
         />
       )}
 
-      <style>{'.storefront-mobile-bottom-nav{position:fixed;inset:auto 0 0;min-height:62px;z-index:1200;align-items:stretch;justify-content:space-around;gap:0;padding:.25rem .15rem max(.25rem,env(safe-area-inset-bottom));background:#fff;border-top:1px solid #E5E7EB;box-shadow:0 -4px 18px rgba(15,23,42,.12)}.storefront-mobile-bottom-nav button{position:relative;flex:1;min-width:0;border:0;background:transparent;color:#52606D;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:.18rem;font-size:.62rem;font-weight:700}.storefront-mobile-bottom-nav button:active{color:#0C5B43}.storefront-mobile-more-menu{position:fixed;z-index:1201;bottom:68px;right:.5rem;width:min(220px,calc(100vw - 1rem));padding:.4rem;background:#fff;border:1px solid #E5E7EB;border-radius:12px;box-shadow:0 8px 28px rgba(15,23,42,.18)}.storefront-mobile-more-menu a{display:flex;align-items:center;gap:.6rem;padding:.7rem;color:#1F2937;text-decoration:none;font-size:.86rem;font-weight:700}'} </style>
+      <style>{'.storefront-mobile-bottom-nav{position:fixed;inset:auto 0 0;min-height:62px;z-index:1200;align-items:stretch;justify-content:space-around;gap:0;padding:.25rem .15rem max(.25rem,env(safe-area-inset-bottom));background:#FFF9E8;border-top:1px solid #E9D9AE;box-shadow:0 -5px 18px rgba(201,154,32,.16),0 -2px 10px rgba(15,37,30,.08)}.storefront-mobile-bottom-nav button{position:relative;flex:1;min-width:0;border:0;border-radius:10px;background:transparent;color:#52606D;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:.18rem;font-size:.62rem;font-weight:700;transition:color .16s ease,background-color .16s ease,box-shadow .16s ease}.storefront-mobile-bottom-nav button:active,.storefront-mobile-bottom-nav button:focus-visible{color:#0C5B43;background:rgba(234,179,8,.12);box-shadow:0 0 14px rgba(234,179,8,.22);outline:none}.storefront-mobile-more-menu{position:fixed;z-index:1201;bottom:68px;right:.5rem;width:min(220px,calc(100vw - 1rem));padding:.4rem;background:#fff;border:1px solid #E5E7EB;border-radius:12px;box-shadow:0 8px 28px rgba(15,23,42,.18)}.storefront-mobile-more-menu a{display:flex;align-items:center;gap:.6rem;padding:.7rem;color:#1F2937;text-decoration:none;font-size:.86rem;font-weight:700}'} </style>
       {scanAddedNotice && <div role="status" style={{ position: 'fixed', top: '1rem', left: '50%', transform: 'translateX(-50%)', zIndex: 2200, padding: '.7rem 1rem', borderRadius: '999px', background: '#0C5B43', color: '#fff', fontWeight: 800, boxShadow: '0 8px 24px rgba(0,0,0,.2)' }}>{scanAddedNotice}</div>}
       <nav className="storefront-mobile-bottom-nav" aria-label="Mobile storefront navigation">
         <button type="button" onClick={() => { setSelectedCategory('all'); setSearchTerm(''); document.querySelector('.storefront-catalog-section')?.scrollIntoView({ behavior: 'smooth' }); }} aria-label="Home and all products">
@@ -2194,7 +2197,7 @@ export default function CustomerStorefront({
           borderBottom: '1px solid #F3F4F6'
         }}>
           <div className="storefront-footer-identity">
-            <AlzinoLogo height={32} textColor="#0C5B43" swooshColor="#EAB308" />
+            <AlzinoLogo height={32} markScale={1.22} wordmarkScale={0.96} textColor="#0C5B43" swooshColor="#EAB308" />
             <div className="storefront-footer-business-info">
               <div style={{ fontSize: '0.88rem', fontWeight: 700, color: '#1F2937' }}>
                 Official Sales, Service & Accessories
