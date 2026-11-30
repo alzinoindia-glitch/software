@@ -7,6 +7,10 @@ import { getInvoicePrintZoom } from '../utils/printLayout';
 import AlzinoLogo from './AlzinoLogo';
 
 const isMobileItem = item => /mobile|phone|smartphone|handset/i.test(String(item?.category || ''));
+const getInvoiceItemIdentifiers = item => [...new Set([
+  ...(Array.isArray(item?.imeis) ? item.imeis : []),
+  ...(Array.isArray(item?.soldUnitRecords) ? item.soldUnitRecords.flatMap(unit => [unit.imei1, unit.imei2, unit.imei, unit.serialNumber]) : [])
+].map(value => String(value || '').trim()).filter(Boolean))];
 
 // Number to Words converter for Indian Rupee
 function numberToWords(num) {
@@ -229,10 +233,10 @@ export default function PrintTemplates({
                       <td style={{ textAlign: 'right', paddingTop: '2px' }}>₹{item.total.toLocaleString()}</td>
                     </tr>
                     {/* Print IMEIs if present */}
-                    {item.imeis && item.imeis.length > 0 && (
+                    {getInvoiceItemIdentifiers(item).length > 0 && (
                       <tr>
                         <td colSpan={3} style={{ fontSize: '9px', paddingLeft: '4px', color: '#222' }}>
-                          {isMobileItem(item) ? 'IMEI' : 'Serial No.'}: {item.imeis.join(', ')}
+                          {isMobileItem(item) ? 'IMEI' : 'Serial No.'}: {getInvoiceItemIdentifiers(item).join(', ')}
                         </td>
                       </tr>
                     )}
@@ -447,10 +451,10 @@ export default function PrintTemplates({
                       <td style={{ textAlign: 'center', paddingTop: '2px' }}>{item.qty}</td>
                       <td style={{ textAlign: 'right', paddingTop: '2px' }}>₹{item.total.toLocaleString()}</td>
                     </tr>
-                    {item.imeis && item.imeis.length > 0 && (
+                    {getInvoiceItemIdentifiers(item).length > 0 && (
                       <tr>
                         <td colSpan={3} style={{ fontSize: '7.5px', paddingLeft: '2px', color: '#333' }}>
-                          {isMobileItem(item) ? 'IMEI' : 'Serial No.'}: {item.imeis.join(', ')}
+                          {isMobileItem(item) ? 'IMEI' : 'Serial No.'}: {getInvoiceItemIdentifiers(item).join(', ')}
                         </td>
                       </tr>
                     )}
@@ -642,9 +646,9 @@ export default function PrintTemplates({
                           <td style={{ padding: '6px 4px', border: '1px solid #EEE' }}>{idx + 1}</td>
                           <td style={{ padding: '6px 4px', border: '1px solid #EEE' }}>
                             <div style={{ fontWeight: 700 }}>{item.name}</div>
-                            {item.imeis && item.imeis.length > 0 && (
+                            {getInvoiceItemIdentifiers(item).length > 0 && (
                               <div style={{ fontSize: '10px', color: '#333', fontFamily: 'monospace', marginTop: '2px' }}>
-                                {isMobileItem(item) ? 'IMEI' : 'Serial No.'}: {item.imeis.join(', ')}
+                                {isMobileItem(item) ? 'IMEI' : 'Serial No.'}: {getInvoiceItemIdentifiers(item).join(', ')}
                               </div>
                             )}
                             {(item.condition || item.warranty || item.accessories || normalizeProductTerms(item.termsAndConditions).length > 0) && (
