@@ -475,7 +475,7 @@ input, select, textarea {
   }
 
   @page invoice-a4 {
-    size: A4;
+    size: A4 portrait;
     margin: 0;
   }
 
@@ -541,6 +541,14 @@ input, select, textarea {
     overflow: visible !important;
   }
 
+  body.print-document-mode.print-invoice-a4-mode {
+    width: 210mm !important;
+    height: 296mm !important;
+    max-height: 296mm !important;
+    min-height: 0 !important;
+    overflow: hidden !important;
+  }
+
   body.print-document-mode > #root {
     /* The print document is portaled to body; exclude the app to prevent extra pages. */
     display: none !important;
@@ -593,11 +601,12 @@ input, select, textarea {
 
   .print-container.print-invoice-a4 {
     page: invoice-a4;
+    position: relative !important;
     width: 210mm !important;
     max-width: 210mm !important;
-    height: 297mm !important;
-    max-height: 297mm !important;
-    min-height: 297mm !important;
+    height: 296mm !important;
+    max-height: 296mm !important;
+    min-height: 296mm !important;
     margin: 0 !important;
     overflow: hidden !important;
     display: block !important;
@@ -612,8 +621,8 @@ input, select, textarea {
   .print-container.print-invoice-a4 > div {
     display: block !important;
     width: 210mm !important;
-    height: 297mm !important;
-    max-height: 297mm !important;
+    height: 296mm !important;
+    max-height: 296mm !important;
     overflow: hidden !important;
     gap: 0 !important;
     break-inside: avoid-page !important;
@@ -695,9 +704,9 @@ input, select, textarea {
   .invoice-a4-sheet {
     width: 210mm !important;
     max-width: 210mm !important;
-    min-height: 297mm !important;
-    height: 297mm !important;
-    max-height: 297mm !important;
+    min-height: 296mm !important;
+    height: 296mm !important;
+    max-height: 296mm !important;
     padding: 12mm !important;
     font-size: 9px !important;
     box-sizing: border-box !important;
@@ -714,6 +723,12 @@ input, select, textarea {
   .invoice-a4-sheet img {
     break-inside: avoid-page;
     page-break-inside: avoid;
+  }
+
+  .invoice-a4-sheet td,
+  .invoice-a4-sheet th,
+  .invoice-a4-sheet div {
+    overflow-wrap: anywhere;
   }
 }
 @media screen {
