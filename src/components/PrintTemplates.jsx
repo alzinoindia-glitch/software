@@ -4,14 +4,15 @@ import { createPortal } from 'react-dom';
 import { renderBarcodeSvg, renderCodeSvg, getUpiQrUrl } from '../utils/barcode';
 import { buildProductScanUrl, normalizeProductTerms } from '../utils/productTerms';
 import { getInvoicePrintZoom } from '../utils/printLayout';
+import { isImeiTrackedCategory } from '../utils/customTaxonomy';
 import AlzinoLogo from './AlzinoLogo';
 
-const isMobileItem = item => /mobile|phone|smartphone|handset/i.test(String(item?.category || ''));
+const isMobileItem = item => isImeiTrackedCategory(item?.category);
 const getInvoiceItemIdentifiers = item => [...new Set([
   ...(Array.isArray(item?.imeis) ? item.imeis : []),
   ...(Array.isArray(item?.serialNumbers) ? item.serialNumbers : []),
   item?.imei1, item?.imei2, item?.serialNumber,
-  ...(Array.isArray(item?.soldUnitRecords) ? item.soldUnitRecords.flatMap(unit => [unit.imei1, unit.imei2, unit.imei, unit.serialNumber]) : [])
+  ...(Array.isArray(item?.soldUnitRecords) ? item.soldUnitRecords.flatMap(unit => [unit.imei1, unit.imei2, unit.imei, unit.serialNumber, unit.barcode ? '' : unit.identifier]) : [])
 ].map(value => String(value || '').trim()).filter(Boolean))];
 
 // Number to Words converter for Indian Rupee
@@ -46,6 +47,7 @@ export default function PrintTemplates({
 
   const preparePrintDocument = useCallback(() => {
     document.body.classList.add('print-document-mode');
+    document.body.classList.toggle('print-invoice-a4-mode', activeFormat === 'a4');
     if (activeFormat === 'a4') {
       const sheet = printContainerRef.current?.querySelector('.invoice-a4-sheet');
       if (sheet) {
@@ -63,6 +65,7 @@ export default function PrintTemplates({
       const sheet = printContainerRef.current?.querySelector('.invoice-a4-sheet');
       if (sheet) sheet.style.removeProperty('--invoice-print-zoom');
       document.body.classList.remove('print-document-mode');
+      document.body.classList.remove('print-invoice-a4-mode');
     };
     // Also isolate the invoice when printing from the browser menu or Ctrl+P.
     // Otherwise the hidden admin screen still occupies layout and Chrome can
