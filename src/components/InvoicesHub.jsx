@@ -3,6 +3,7 @@ import React, { useState, useMemo } from 'react';
 import { hasInvoiceStockChanges, reconcileCustomerAfterInvoiceEdit } from '../utils/invoiceEditAccounting';
 import { applySaleDiscount, getSalePriceBreakdown } from '../utils/gstPricing';
 import { getInvoiceProfitSummary } from '../utils/profitAccounting';
+import { isImeiTrackedCategory } from '../utils/customTaxonomy';
 import { 
   FileText, 
   Search, 
@@ -31,15 +32,14 @@ import {
 } from 'lucide-react';
 
 const isMobileStockCategory = category => {
-  const value = String(category || '').trim().toLowerCase();
-  return ['new mobiles', 'used mobiles', 'feature phones', 'mobile', 'mobiles'].includes(value) || /smartphone|feature phone|handset/.test(value);
+  return isImeiTrackedCategory(category);
 };
 
 const getInvoiceItemIdentifiers = item => [...new Set([
   ...(Array.isArray(item?.imeis) ? item.imeis : []),
   ...(Array.isArray(item?.serialNumbers) ? item.serialNumbers : []),
   item?.imei1, item?.imei2, item?.serialNumber,
-  ...(Array.isArray(item?.soldUnitRecords) ? item.soldUnitRecords.flatMap(unit => [unit.imei1, unit.imei2, unit.imei, unit.serialNumber]) : [])
+  ...(Array.isArray(item?.soldUnitRecords) ? item.soldUnitRecords.flatMap(unit => [unit.imei1, unit.imei2, unit.imei, unit.serialNumber, unit.barcode ? '' : unit.identifier]) : [])
 ].map(value => String(value || '').trim()).filter(Boolean))];
 
 export default function InvoicesHub({ 
