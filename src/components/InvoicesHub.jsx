@@ -37,6 +37,8 @@ const isMobileStockCategory = category => {
 
 const getInvoiceItemIdentifiers = item => [...new Set([
   ...(Array.isArray(item?.imeis) ? item.imeis : []),
+  ...(Array.isArray(item?.serialNumbers) ? item.serialNumbers : []),
+  item?.imei1, item?.imei2, item?.serialNumber,
   ...(Array.isArray(item?.soldUnitRecords) ? item.soldUnitRecords.flatMap(unit => [unit.imei1, unit.imei2, unit.imei, unit.serialNumber]) : [])
 ].map(value => String(value || '').trim()).filter(Boolean))];
 
