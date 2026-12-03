@@ -1,7 +1,19 @@
-import React, { useState } from 'react';
+import { getLocalDateString } from '../utils/dateUtils';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { renderBarcodeSvg, renderCodeSvg, getUpiQrUrl } from '../utils/barcode';
-import { buildProductScanUrl } from '../utils/productTerms';
+import { buildProductScanUrl, normalizeProductTerms } from '../utils/productTerms';
+import { getInvoicePrintZoom } from '../utils/printLayout';
+import { isImeiTrackedCategory } from '../utils/customTaxonomy';
 import AlzinoLogo from './AlzinoLogo';
+
+const isMobileItem = item => isImeiTrackedCategory(item?.category);
+const getInvoiceItemIdentifiers = item => [...new Set([
+  ...(Array.isArray(item?.imeis) ? item.imeis : []),
+  ...(Array.isArray(item?.serialNumbers) ? item.serialNumbers : []),
+  item?.imei1, item?.imei2, item?.serialNumber,
+  ...(Array.isArray(item?.soldUnitRecords) ? item.soldUnitRecords.flatMap(unit => [unit.imei1, unit.imei2, unit.imei, unit.serialNumber, unit.barcode ? '' : unit.identifier]) : [])
+].map(value => String(value || '').trim()).filter(Boolean))];
 
 // Number to Words converter for Indian Rupee
 function numberToWords(num) {
@@ -26,18 +38,58 @@ export default function PrintTemplates({
   shopConfig, 
   onClosePrint 
 }) {
+  const printContainerRef = useRef(null);
   const [activeFormat, setActiveFormat] = useState(() => {
     if (printMode === 'a4') return 'a4';
     if (printMode === 'thermal-58') return 'thermal-58';
     return printMode || 'thermal';
   });
 
+  const preparePrintDocument = useCallback(() => {
+    document.body.classList.add('print-document-mode');
+    document.body.classList.toggle('print-invoice-a4-mode', activeFormat === 'a4');
+    if (activeFormat === 'a4') {
+      const sheet = printContainerRef.current?.querySelector('.invoice-a4-sheet');
+      if (sheet) {
+        // Keep long bills inside one A4 page with room for printer-safe edges.
+        const printableHeight = (280 / 25.4) * 96;
+        const contentHeight = Math.max(sheet.scrollHeight, sheet.getBoundingClientRect().height);
+        const zoom = getInvoicePrintZoom(contentHeight, printableHeight);
+        sheet.style.setProperty('--invoice-print-zoom', String(zoom));
+      }
+    }
+  }, [activeFormat]);
+
+  useEffect(() => {
+    const resetPrintScale = () => {
+      const sheet = printContainerRef.current?.querySelector('.invoice-a4-sheet');
+      if (sheet) sheet.style.removeProperty('--invoice-print-zoom');
+      document.body.classList.remove('print-document-mode');
+      document.body.classList.remove('print-invoice-a4-mode');
+    };
+    // Also isolate the invoice when printing from the browser menu or Ctrl+P.
+    // Otherwise the hidden admin screen still occupies layout and Chrome can
+    // report dozens of sheets even though the invoice preview looks correct.
+    const prepareBeforePrint = () => preparePrintDocument();
+    window.addEventListener('beforeprint', prepareBeforePrint);
+    window.addEventListener('afterprint', resetPrintScale);
+    return () => {
+      window.removeEventListener('beforeprint', prepareBeforePrint);
+      window.removeEventListener('afterprint', resetPrintScale);
+    };
+  }, [preparePrintDocument]);
+
+  const handlePrint = () => {
+    preparePrintDocument();
+    window.requestAnimationFrame(() => window.print());
+  };
+
   if (!printData) return null;
 
   const isInvoiceBill = Boolean(printData.invoiceNo || printData.items);
-  const isSingleBarcodeLabel = printMode === 'barcodes' && (printData.copies === 1 || printData.format === 'single');
+  const isSingleBarcodeLabel = printMode === 'barcodes' && !printData.bulk && (printData.copies === 1 || printData.format === 'single');
 
-  return (
+  return createPortal((
     <div className="print-modal-container" style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.7)', zIndex: 9999, overflowY: 'auto', padding: '1rem', display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
       
       {/* Top Floating Control Bar (Hidden on actual print) */}
@@ -107,7 +159,7 @@ export default function PrintTemplates({
         )}
 
         <button
-          onClick={() => window.print()}
+          onClick={handlePrint}
           style={{
             background: 'var(--accent-primary)',
             color: '#FFF',
@@ -140,7 +192,7 @@ export default function PrintTemplates({
       </div>
 
       {/* Actual Printable Document Container */}
-      <div className={`print-container${activeFormat === 'a4' ? ' print-invoice-a4' : ''}${printMode === 'barcodes' ? ` print-barcode${isSingleBarcodeLabel ? ' print-barcode-single' : '-sheet'}` : ''}`} style={{ background: '#FFFFFF', color: '#000000', margin: '0 auto', boxShadow: '0 0 20px rgba(0,0,0,0.2)' }}>
+      <div ref={printContainerRef} className={`print-container${activeFormat === 'a4' ? ' print-invoice-a4' : ''}${printMode === 'barcodes' ? ` print-barcode${isSingleBarcodeLabel ? ' print-barcode-single' : '-sheet'}${printData.bulk && printData.format === 'thermalSingle' ? ' print-barcode-thermal-bulk' : ''}` : ''}`} style={{ background: '#FFFFFF', color: '#000000', margin: '0 auto', boxShadow: '0 0 20px rgba(0,0,0,0.2)' }}>
         
         {/* ========================================================== */}
         {/* MODE 1A: 3-INCH (80mm) THERMAL POS RECEIPT                 */}
@@ -155,9 +207,8 @@ export default function PrintTemplates({
               <div style={{ fontSize: '10px' }}>{shopConfig.tagline}</div>
               <div style={{ fontSize: '10px' }}>{shopConfig.address}</div>
               <div style={{ fontSize: '10px' }}>Tel: {shopConfig.phone}</div>
-              {!printData.isNonGst ? (
-                <div style={{ fontSize: '10px', fontWeight: 'bold' }}>GSTIN: {shopConfig.gstin}</div>
-              ) : null}
+              {!printData.isNonGst && shopConfig.gstin && <div style={{ fontSize: '10px', fontWeight: 'bold' }}>GSTIN: {shopConfig.gstin}</div>}
+              {printData.isNonGst && <div style={{ fontSize: '10px', fontWeight: 'bold' }}>CASH MEMO</div>}
             </div>
 
             {/* Invoice Meta */}
@@ -187,20 +238,21 @@ export default function PrintTemplates({
                       <td style={{ textAlign: 'right', paddingTop: '2px' }}>₹{item.total.toLocaleString()}</td>
                     </tr>
                     {/* Print IMEIs if present */}
-                    {item.imeis && item.imeis.length > 0 && (
+                    {getInvoiceItemIdentifiers(item).length > 0 && (
                       <tr>
                         <td colSpan={3} style={{ fontSize: '9px', paddingLeft: '4px', color: '#222' }}>
-                          {['New Mobiles', 'Used Mobiles', 'Feature Phones'].includes(item.category) ? 'IMEI' : 'Serial No.'}: {item.imeis.join(', ')}
+                          {isMobileItem(item) ? 'IMEI' : 'Serial No.'}: {getInvoiceItemIdentifiers(item).join(', ')}
                         </td>
                       </tr>
                     )}
                     {/* Print Refurbished / Device Condition, Warranty, Accessories */}
-                    {(item.condition || item.warranty || item.accessories) && (
+                    {(item.condition || item.warranty || item.accessories || normalizeProductTerms(item.termsAndConditions).length > 0) && (
                       <tr>
                         <td colSpan={3} style={{ fontSize: '8.5px', paddingLeft: '4px', color: '#444', lineHeight: 1.25 }}>
                           {item.condition && <div>• Cond: {item.condition}</div>}
                           {item.warranty && <div>• Warranty: {item.warranty}</div>}
                           {item.accessories && <div>• Included: {item.accessories}</div>}
+                          {normalizeProductTerms(item.termsAndConditions).map((term, termIndex) => <div key={termIndex}>• {term}</div>)}
                         </td>
                       </tr>
                     )}
@@ -235,8 +287,8 @@ export default function PrintTemplates({
 
               {printData.discount > 0 && (
                 <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                  <span>DISCOUNT:</span>
-                  <span>-₹{printData.discount}</span>
+                  <span>{printData.discountIncludedInTaxBreakdown ? 'DISCOUNT (INCLUDED ABOVE):' : 'DISCOUNT:'}</span>
+                  <span>{printData.discountIncludedInTaxBreakdown ? `₹${printData.discount}` : `-₹${printData.discount}`}</span>
                 </div>
               )}
               
@@ -375,13 +427,13 @@ export default function PrintTemplates({
               {!printData.isNonGst ? (
                 <div style={{ fontSize: '8.5px', fontWeight: 'bold' }}>GST: {shopConfig.gstin}</div>
               ) : (
-                <div style={{ fontSize: '8.5px', fontWeight: 'bold' }}>* ESTIMATE / CASH MEMO *</div>
+                <div style={{ fontSize: '8.5px', fontWeight: 'bold' }}>* CASH MEMO *</div>
               )}
             </div>
 
             {/* Meta */}
             <div style={{ borderBottom: '1px dashed #000', paddingBottom: '1.5mm', marginBottom: '1.5mm', fontSize: '8.5px' }}>
-              <div><strong>{printData.isNonGst ? 'EST:' : 'INV:'}</strong> {printData.invoiceNo}</div>
+              <div><strong>{printData.isNonGst ? 'BILL:' : 'INV:'}</strong> {printData.invoiceNo}</div>
               <div><strong>DT:</strong> {printData.date}</div>
               <div><strong>CUST:</strong> {printData.customerName || 'Walk-in'}</div>
               {printData.customerPhone && <div><strong>PH:</strong> {printData.customerPhone}</div>}
@@ -404,10 +456,18 @@ export default function PrintTemplates({
                       <td style={{ textAlign: 'center', paddingTop: '2px' }}>{item.qty}</td>
                       <td style={{ textAlign: 'right', paddingTop: '2px' }}>₹{item.total.toLocaleString()}</td>
                     </tr>
-                    {item.imeis && item.imeis.length > 0 && (
+                    {getInvoiceItemIdentifiers(item).length > 0 && (
                       <tr>
                         <td colSpan={3} style={{ fontSize: '7.5px', paddingLeft: '2px', color: '#333' }}>
-                          {['New Mobiles', 'Used Mobiles', 'Feature Phones'].includes(item.category) ? 'IMEI' : 'Serial No.'}: {item.imeis.join(', ')}
+                          {isMobileItem(item) ? 'IMEI' : 'Serial No.'}: {getInvoiceItemIdentifiers(item).join(', ')}
+                        </td>
+                      </tr>
+                    )}
+                    {(item.warranty || normalizeProductTerms(item.termsAndConditions).length > 0) && (
+                      <tr>
+                        <td colSpan={3} style={{ fontSize: '7px', paddingLeft: '2px', color: '#333', lineHeight: 1.2 }}>
+                          {item.warranty && <div>Warranty: {item.warranty}</div>}
+                          {normalizeProductTerms(item.termsAndConditions).map((term, termIndex) => <div key={termIndex}>• {term}</div>)}
                         </td>
                       </tr>
                     )}
@@ -492,7 +552,7 @@ export default function PrintTemplates({
               >
                 {/* Tax Invoice Header */}
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', borderBottom: '2px solid #3B60C5', paddingBottom: '6mm', marginBottom: '6mm' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
+                  <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: '4px' }}>
                     <AlzinoLogo height={40} textColor="#0F251E" swooshColor="#C99A20" style={{ flexShrink: 0 }} />
                     <div>
                       {shopConfig.name && shopConfig.name.trim().toUpperCase() !== 'ALZINO' && <div style={{ fontSize: '18px', fontWeight: 800, color: '#3B60C5', letterSpacing: '-0.03em', lineHeight: 1.1 }}>{shopConfig.name}</div>}
@@ -577,9 +637,13 @@ export default function PrintTemplates({
                   </thead>
                   <tbody>
                     {printData.items.map((item, idx) => {
-                      const rateVal = printData.isNonGst ? item.rate : (item.rate / (1 + (item.gstRate / 100)));
-                      const taxVal = item.taxable || (item.total / (1 + (item.gstRate / 100)));
-                      const cgstVal = (item.total - taxVal) / 2;
+                      const rateVal = printData.isNonGst || printData.priceIncludesGst === false
+                        ? item.rate
+                        : (item.rate / (1 + (item.gstRate / 100)));
+                      const taxVal = item.taxable || (printData.priceIncludesGst === false
+                        ? item.rate * item.qty
+                        : (item.total / (1 + (item.gstRate / 100))));
+                      const cgstVal = (item.gstAmount ?? (item.total - taxVal)) / 2;
                       const sgstVal = cgstVal;
 
                       return (
@@ -587,16 +651,17 @@ export default function PrintTemplates({
                           <td style={{ padding: '6px 4px', border: '1px solid #EEE' }}>{idx + 1}</td>
                           <td style={{ padding: '6px 4px', border: '1px solid #EEE' }}>
                             <div style={{ fontWeight: 700 }}>{item.name}</div>
-                            {item.imeis && item.imeis.length > 0 && (
+                            {getInvoiceItemIdentifiers(item).length > 0 && (
                               <div style={{ fontSize: '10px', color: '#333', fontFamily: 'monospace', marginTop: '2px' }}>
-                                {['New Mobiles', 'Used Mobiles', 'Feature Phones'].includes(item.category) ? 'IMEI' : 'Serial No.'}: {item.imeis.join(', ')}
+                                {isMobileItem(item) ? 'IMEI' : 'Serial No.'}: {getInvoiceItemIdentifiers(item).join(', ')}
                               </div>
                             )}
-                            {(item.condition || item.warranty || item.accessories) && (
+                            {(item.condition || item.warranty || item.accessories || normalizeProductTerms(item.termsAndConditions).length > 0) && (
                               <div style={{ fontSize: '9.5px', color: '#555', marginTop: '2px', lineHeight: 1.3 }}>
                                 {item.condition && <div><span style={{ fontWeight: 600 }}>Condition:</span> {item.condition}</div>}
                                 {item.warranty && <div><span style={{ fontWeight: 600, color: '#3B60C5' }}>Warranty:</span> {item.warranty}</div>}
                                 {item.accessories && <div><span style={{ fontWeight: 600 }}>Included Accessories:</span> {item.accessories}</div>}
+                                {normalizeProductTerms(item.termsAndConditions).map((term, termIndex) => <div key={termIndex}>• {term}</div>)}
                               </div>
                             )}
                           </td>
@@ -958,7 +1023,9 @@ export default function PrintTemplates({
         {/* MODE 5: BARCODE LABELS PRINT SHEET / SINGLE STICKER        */}
         {/* ========================================================== */}
         {(activeFormat === 'barcodes' || printMode === 'barcodes') && (
-          printData.copies === 1 || printData.format === 'single' ? (
+          printData.bulk && Array.isArray(printData.labels) ? (
+            <BulkBarcodePages labels={printData.labels} format={printData.format} shopName={shopConfig.name} />
+          ) : printData.copies === 1 || printData.format === 'single' ? (
             <div className="product-sticker-single" style={{ width: '50mm', height: '25mm', padding: '1mm', boxSizing: 'border-box', textAlign: 'center', background: '#FFF', display: 'flex', flexDirection: 'column', justifyContent: 'space-between', overflow: 'hidden' }}>
               <div className="product-sticker-shop" style={{ fontSize: '7px', lineHeight: 1.05, fontWeight: 900, letterSpacing: '0.25px' }}>{shopConfig.name} • BODHAN</div>
               <div className="product-sticker-title" style={{ fontSize: '7px', lineHeight: 1.05, fontWeight: 700, overflow: 'hidden', overflowWrap: 'anywhere', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical' }}>
@@ -968,21 +1035,20 @@ export default function PrintTemplates({
                 const isBoth = printData.codeFormat === 'both';
                 const isQr = printData.codeFormat === 'qr' || printData.barcode?.includes('QR-');
                 const effectiveFormat = isBoth ? 'both' : (isQr ? 'qr' : 'barcode');
-                const effectiveCode = (isQr || isBoth) && !printData.barcode?.startsWith('http')
-                  ? buildProductScanUrl({ id: printData.id || printData.barcode, barcode: printData.barcode })
-                  : printData.barcode;
+                const productScanUrl = buildProductScanUrl({ id: printData.id || printData.barcode, barcode: printData.barcode }, '', { addToCart: true });
 
                 return (
                   <div className="product-sticker-code"
                     style={{ width: '100%', height: '11mm', margin: '0.5mm 0', overflow: 'hidden' }}
                     dangerouslySetInnerHTML={{ 
-                      __html: renderCodeSvg(effectiveCode, effectiveFormat, 160, 48, true) 
+                      __html: renderCodeSvg(printData.barcode, effectiveFormat, 160, 48, true, productScanUrl)
                     }} 
                   />
                 );
               })()}
-              <div className="product-sticker-price" style={{ fontSize: '9px', lineHeight: 1, fontWeight: 900 }}>
-                ₹{Number(printData.price || 0).toLocaleString()} {printData.mrp && printData.mrp > printData.price ? <span style={{ textDecoration: 'line-through', fontSize: '7.5px', color: '#666', marginLeft: '4px' }}>MRP: ₹{Number(printData.mrp).toLocaleString()}</span> : null}
+              <div className="product-sticker-price" style={{ fontSize: '8px', lineHeight: 1, fontWeight: 900, display: 'flex', justifyContent: 'space-between', gap: '2px', whiteSpace: 'nowrap' }}>
+                <span>Our Price: ₹{Number(printData.price || 0).toLocaleString()}</span>
+                {printData.mrp && printData.mrp > printData.price ? <span style={{ textDecoration: 'line-through', fontSize: '7px', color: '#666' }}>MRP: ₹{Number(printData.mrp).toLocaleString()}</span> : null}
               </div>
             </div>
           ) : (
@@ -996,9 +1062,7 @@ export default function PrintTemplates({
                   const isBoth = printData.codeFormat === 'both';
                   const isQr = printData.codeFormat === 'qr' || printData.barcode?.includes('QR-');
                   const effectiveFormat = isBoth ? 'both' : (isQr ? 'qr' : 'barcode');
-                  const effectiveCode = (isQr || isBoth) && !printData.barcode?.startsWith('http')
-                    ? buildProductScanUrl({ id: printData.id || printData.barcode, barcode: printData.barcode })
-                    : printData.barcode;
+                  const productScanUrl = buildProductScanUrl({ id: printData.id || printData.barcode, barcode: printData.barcode }, '', { addToCart: true });
 
                   return Array.from({ length: printData.copies || 24 }).map((_, idx) => (
                     <div 
@@ -1019,7 +1083,7 @@ export default function PrintTemplates({
                       <div 
                         style={{ margin: '1mm 0' }}
                         dangerouslySetInnerHTML={{ 
-                          __html: renderCodeSvg(effectiveCode, effectiveFormat, 160, 44, true) 
+                          __html: renderCodeSvg(printData.barcode, effectiveFormat, 160, 44, true, productScanUrl)
                         }} 
                       />
                       <div style={{ fontSize: '9px', fontWeight: 800 }}>
@@ -1200,7 +1264,7 @@ export default function PrintTemplates({
               <div style={{ fontSize: '12px', fontWeight: 'bold', margin: '3mm 0 1mm 0' }}>
                 *** DAY-END CASH DRAWER Z-REPORT ***
               </div>
-              <div style={{ fontSize: '9px' }}>CLOSING DATE: {printData.today || new Date().toISOString().split('T')[0]}</div>
+              <div style={{ fontSize: '9px' }}>CLOSING DATE: {printData.today || getLocalDateString()}</div>
               <div style={{ fontSize: '9px' }}>PRINTED AT: {new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}</div>
             </div>
 
@@ -1291,5 +1355,24 @@ export default function PrintTemplates({
 
       </div>
     </div>
-  );
+  ), document.body);
+}
+
+function BulkBarcodePages({ labels, format, shopName }) {
+  const perPage = format === 'sheet40' ? 40 : format === 'thermalSingle' ? 1 : 24;
+  const pages = Array.from({ length: Math.ceil(labels.length / perPage) }, (_, index) => labels.slice(index * perPage, (index + 1) * perPage));
+  return <div className={`barcode-bulk-pages${format === 'thermalSingle' ? ' barcode-bulk-thermal' : ''}`}>
+    {pages.map((pageLabels, pageIndex) => <section className="barcode-sheet-page" key={`page-${pageIndex}`} style={{ display: 'grid', gridTemplateColumns: format === 'sheet40' ? 'repeat(4, 45mm)' : format === 'thermalSingle' ? '50mm' : 'repeat(3, 60mm)', gridTemplateRows: format === 'sheet40' ? 'repeat(10, 26mm)' : format === 'thermalSingle' ? '25mm' : 'repeat(8, 32mm)', gap: format === 'sheet40' ? '1mm 2mm' : '2mm', justifyContent: format === 'thermalSingle' ? 'start' : 'center', alignContent: 'start', width: format === 'thermalSingle' ? '50mm' : '190mm', minHeight: format === 'thermalSingle' ? '25mm' : '277mm', boxSizing: 'border-box', padding: 0, breakAfter: pageIndex < pages.length - 1 ? 'page' : 'auto', pageBreakAfter: pageIndex < pages.length - 1 ? 'always' : 'auto' }}>
+      {pageLabels.map((label, labelIndex) => {
+        const qr = label.codeFormat === 'qr' || String(label.barcode || '').includes('QR-');
+        const scanUrl = buildProductScanUrl({ id: label.id || label.barcode, barcode: label.barcode }, '', { addToCart: label.codeFormat !== 'qr' });
+        return <article className="barcode-bulk-label" key={`${label.id}-${label.barcode}-${labelIndex}`} style={{ width: format === 'sheet40' ? '45mm' : format === 'thermalSingle' ? '50mm' : '60mm', height: format === 'sheet40' ? '26mm' : format === 'thermalSingle' ? '25mm' : '32mm', boxSizing: 'border-box', border: format === 'thermalSingle' ? 'none' : '0.25mm solid #bbb', padding: '1mm', overflow: 'hidden', display: 'flex', flexDirection: 'column', justifyContent: 'space-between', textAlign: 'center', color: '#111', background: '#fff', pageBreakInside: 'avoid' }}>
+          <div style={{ fontSize: '7px', lineHeight: 1, fontWeight: 900 }}>{shopName || 'ALZINO'} · BODHAN</div>
+          <div style={{ fontSize: format === 'sheet40' ? '6px' : '7px', lineHeight: 1.05, fontWeight: 700, overflow: 'hidden', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical' }}>{label.title}</div>
+          <div style={{ height: format === 'sheet40' ? '12mm' : '15mm', margin: '0 auto', maxWidth: '100%', overflow: 'hidden' }} dangerouslySetInnerHTML={{ __html: renderCodeSvg(label.barcode, qr ? 'qr' : 'barcode', format === 'sheet40' ? 135 : 170, format === 'sheet40' ? 42 : 50, true, scanUrl) }} />
+          <div style={{ display: 'flex', justifyContent: 'space-between', gap: '1mm', fontSize: '7px', lineHeight: 1, fontWeight: 900, whiteSpace: 'nowrap' }}><span>₹{Number(label.price || 0).toLocaleString()}</span>{label.mrp && Number(label.mrp) > Number(label.price) ? <span style={{ textDecoration: 'line-through', color: '#555' }}>MRP ₹{Number(label.mrp).toLocaleString()}</span> : null}</div>
+        </article>;
+      })}
+    </section>)}
+  </div>;
 }
