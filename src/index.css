@@ -30,21 +30,21 @@
 
 /* Base Light Theme (Default: Tailored Emerald & Warm Off-White) */
 body.theme-cream {
-  --bg-main: #F8F7F1;
-  --surface-primary: #FEFDFA;
-  --surface-card: #FEFDFA;
+  --bg-main: #F7F2E7;
+  --surface-primary: #FFFCF4;
+  --surface-card: #FFFEF9;
   --surface-card-hover: #FFFFFF;
-  --border-color: #D2DED8;
+  --border-color: #E2D8C4;
   --border-accent: #0C5B43;
-  --text-primary: #152620;
-  --text-secondary: #63756E;
-  --text-muted: #63756E;
+  --text-primary: #20291F;
+  --text-secondary: #697064;
+  --text-muted: #697064;
   --accent-primary: #0C5B43;
   --accent-primary-hover: #084331;
   --accent-contrast: #FFFFFF;
   --badge-bg: #E1EEE5;
   --badge-text: #0C5B43;
-  --grid-dots: rgba(12, 91, 67, 0.05);
+  --grid-dots: rgba(138, 111, 51, 0.055);
 
   --color-danger: #D33F3C;
   --color-danger-bg: #FFEAE6;
@@ -119,11 +119,20 @@ header {
   width: 100% !important;
   max-width: 100% !important;
   box-sizing: border-box !important;
-  padding: 0.45rem 1.25rem;
+  min-height: 66px;
+  padding: 0.7rem 1.5rem;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 0.5rem;
+  gap: 0.8rem;
+}
+
+@media (max-width: 640px) {
+  .header-content-inner {
+    min-height: 58px;
+    padding: 0.55rem 0.75rem;
+    gap: 0.45rem;
+  }
 }
 
 /* Typography Helpers */
@@ -461,12 +470,31 @@ input, select, textarea {
 
 /* Print Styles */
 @media print {
+  @page {
+    margin: 0;
+  }
+
   @page invoice-a4 {
+    size: A4 portrait;
+    margin: 0;
+  }
+
+  @page dashboard-report {
     size: A4;
-    margin: 8mm;
+    margin: 10mm;
   }
 
   @page product-label {
+    size: 50mm 25mm;
+    margin: 0;
+  }
+
+  @page barcode-sheet {
+    size: A4;
+    margin: 10mm;
+  }
+
+  @page barcode-thermal-bulk {
     size: 50mm 25mm;
     margin: 0;
   }
@@ -496,6 +524,84 @@ input, select, textarea {
     color: #000000 !important;
     background-image: none !important;
   }
+
+  html {
+    position: static !important;
+    overflow: visible !important;
+  }
+
+  body.print-document-mode {
+    margin: 0 !important;
+    min-height: 0 !important;
+    height: auto !important;
+    position: static !important;
+    inset: auto !important;
+    top: auto !important;
+    width: auto !important;
+    overflow: visible !important;
+  }
+
+  body.print-document-mode.print-invoice-a4-mode {
+    width: 210mm !important;
+    height: 286mm !important;
+    max-width: 210mm !important;
+    max-height: 286mm !important;
+    min-height: 0 !important;
+    overflow: hidden !important;
+    box-sizing: border-box !important;
+  }
+
+  /* The print portal is positioned outside the React root. Constrain the
+     portal itself to the same single A4 page so its auto-height wrapper cannot
+     create a trailing second sheet in Chrome's print preview. */
+  body.print-document-mode.print-invoice-a4-mode .print-modal-container {
+    position: absolute !important;
+    inset: 0 auto auto 0 !important;
+    width: 210mm !important;
+    max-width: 210mm !important;
+    height: 286mm !important;
+    max-height: 286mm !important;
+    overflow: hidden !important;
+    padding: 0 !important;
+    box-sizing: border-box !important;
+  }
+
+  body.print-document-mode > #root {
+    /* The print document is portaled to body; exclude the app to prevent extra pages. */
+    display: none !important;
+  }
+
+  /* Only the portaled print surface remains in the print document. */
+
+  body.dashboard-report-print-mode * {
+    visibility: hidden !important;
+  }
+
+  body.dashboard-report-print-mode .dashboard-report-print,
+  body.dashboard-report-print-mode .dashboard-report-print * {
+    visibility: visible !important;
+  }
+
+  body.dashboard-report-print-mode .dashboard-report-print {
+    page: dashboard-report;
+    position: absolute !important;
+    inset: 0 auto auto 0 !important;
+    display: block !important;
+    width: 100% !important;
+    max-width: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    overflow: visible !important;
+    background: #FFFFFF !important;
+    color: #111111 !important;
+    box-shadow: none !important;
+  }
+
+  .dashboard-report-no-print {
+    display: none !important;
+  }
+
+  /* Keep the React app wrapper mounted: the print modal is nested inside it. */
   .no-print {
     display: none !important;
   }
@@ -511,9 +617,35 @@ input, select, textarea {
   }
 
   .print-container.print-invoice-a4 {
-    width: 100% !important;
-    max-width: 100% !important;
-    overflow: visible !important;
+    page: invoice-a4;
+    position: relative !important;
+    width: 210mm !important;
+    max-width: 210mm !important;
+    height: 286mm !important;
+    max-height: 286mm !important;
+    min-height: 286mm !important;
+    margin: 0 !important;
+    overflow: hidden !important;
+    display: block !important;
+    flex: none !important;
+    break-after: avoid-page !important;
+    page-break-after: avoid !important;
+  }
+
+  /* The A4 template has one sheet inside a layout wrapper. Keep that wrapper
+     on the same physical page; an auto-height flex wrapper can paginate the
+     invoice and make Chrome report dozens of sheets for a one-page bill. */
+  .print-container.print-invoice-a4 > div {
+    display: block !important;
+    width: 210mm !important;
+    height: 286mm !important;
+    max-height: 286mm !important;
+    overflow: hidden !important;
+    gap: 0 !important;
+    break-inside: avoid-page !important;
+    page-break-inside: avoid !important;
+    break-after: avoid-page !important;
+    page-break-after: avoid !important;
   }
 
   .print-container.print-barcode-single {
@@ -523,6 +655,28 @@ input, select, textarea {
     margin: 0 !important;
     overflow: hidden !important;
     box-shadow: none !important;
+    break-inside: avoid-page;
+    page-break-inside: avoid;
+  }
+
+  .print-container.print-barcode-sheet {
+    page: barcode-sheet;
+    width: 190mm !important;
+    overflow: visible !important;
+  }
+
+  .print-container.print-barcode-thermal-bulk {
+    page: barcode-thermal-bulk;
+    width: 50mm !important;
+    overflow: visible !important;
+  }
+
+  .barcode-sheet-page {
+    break-inside: avoid-page;
+    page-break-inside: avoid;
+  }
+
+  .barcode-bulk-label {
     break-inside: avoid-page;
     page-break-inside: avoid;
   }
@@ -565,15 +719,20 @@ input, select, textarea {
   }
 
   .invoice-a4-sheet {
-    page: invoice-a4;
-    width: 100% !important;
-    min-height: 0 !important;
-    height: auto !important;
-    padding: 0 !important;
+    width: 210mm !important;
+    max-width: 210mm !important;
+    min-height: 286mm !important;
+    height: 286mm !important;
+    max-height: 286mm !important;
+    padding: 12mm !important;
     font-size: 9px !important;
-    zoom: 1;
-    break-inside: avoid-page;
-    page-break-inside: avoid;
+    box-sizing: border-box !important;
+    zoom: var(--invoice-print-zoom, 1);
+    overflow: hidden !important;
+    break-inside: avoid-page !important;
+    page-break-inside: avoid !important;
+    break-after: avoid-page !important;
+    page-break-after: avoid !important;
   }
 
   .invoice-a4-sheet table,
@@ -581,6 +740,12 @@ input, select, textarea {
   .invoice-a4-sheet img {
     break-inside: avoid-page;
     page-break-inside: avoid;
+  }
+
+  .invoice-a4-sheet td,
+  .invoice-a4-sheet th,
+  .invoice-a4-sheet div {
+    overflow-wrap: anywhere;
   }
 }
 @media screen {
@@ -644,7 +809,8 @@ input, select, textarea {
 
 .pos-product-catalog-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  align-items: stretch;
   grid-auto-rows: 140px;
   align-content: start;
   gap: 0.65rem;
@@ -668,12 +834,12 @@ input, select, textarea {
   white-space: nowrap;
 }
 
-.pos-product-card > div:last-child {
+.pos-product-card > div:last-child,
+.pos-product-card button {
   flex-shrink: 0;
 }
 
 .pos-product-card button {
-  flex-shrink: 0;
   white-space: nowrap;
 }
 
@@ -683,6 +849,37 @@ input, select, textarea {
   gap: 1rem;
 }
 
+.repair-job-card { gap: 0.6rem; }
+.repair-card-details {
+  margin: 0.35rem 0;
+  color: var(--text-secondary);
+  font-size: 0.72rem;
+}
+.repair-card-details summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  cursor: pointer;
+  color: var(--text-muted);
+  list-style: none;
+}
+.repair-card-details summary::-webkit-details-marker { display: none; }
+.repair-card-details > span {
+  display: block;
+  margin: 0.3rem 0 0 1rem;
+  overflow-wrap: anywhere;
+}
+.repair-issue-more {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.15rem 0.45rem;
+  border-radius: 4px;
+  background: var(--surface-secondary, var(--border-color));
+  color: var(--text-secondary);
+  font-size: 0.68rem;
+  font-weight: 700;
+}
+
 /* Mobile Bottom Navigation Bar */
 .mobile-bottom-nav {
   display: none;
@@ -690,14 +887,15 @@ input, select, textarea {
   bottom: 0;
   left: 0;
   right: 0;
-  height: 58px;
+  height: calc(58px + env(safe-area-inset-bottom, 0px));
   background: #0F251E;
   border-top: 1px solid rgba(210, 222, 216, 0.18);
   z-index: 1000;
   box-shadow: 0 -4px 20px rgba(0, 0, 0, 0.25);
   align-items: center;
   justify-content: space-around;
-  padding: 0 0.25rem;
+  padding: 0.25rem 0.25rem env(safe-area-inset-bottom, 0px);
+  touch-action: manipulation;
 }
 
 .mobile-bottom-item {
@@ -715,6 +913,7 @@ input, select, textarea {
   font-weight: 500;
   padding: 0.35rem 0;
   cursor: pointer;
+  min-height: 44px;
   transition: var(--transition-smooth);
 }
 
@@ -836,7 +1035,7 @@ input, select, textarea {
   
   /* Space for bottom nav bar */
   main {
-    padding-bottom: 68px !important;
+    padding-bottom: calc(68px + env(safe-area-inset-bottom, 0px)) !important;
   }
 
   /* Padding adjustments */
@@ -850,7 +1049,7 @@ input, select, textarea {
   }
 
   /* Responsive Multi-column Form & Card Grids (Attribute matchers) */
-  div[style*="grid-template-columns"]:not(.storefront-product-grid):not(.storefront-catalog-grid) {
+  div[style*="grid-template-columns"]:not(.storefront-product-grid):not(.storefront-catalog-grid):not(.pos-product-catalog-grid) {
     grid-template-columns: 1fr !important;
     gap: 0.65rem !important;
   }
@@ -919,29 +1118,6 @@ input, select, textarea {
     overflow-x: auto;
   }
 
-  .print-invoice-a4 .invoice-a4-sheet {
-    width: 100% !important;
-    min-height: 0 !important;
-    padding: 0.85rem !important;
-    font-size: 10px !important;
-    zoom: 1;
-  }
-
-  .print-invoice-a4 .invoice-a4-sheet table {
-    table-layout: fixed;
-    font-size: 8px !important;
-    overflow-wrap: anywhere;
-  }
-
-  .print-invoice-a4 .invoice-a4-sheet > div:first-child {
-    flex-wrap: wrap;
-  }
-
-  .print-invoice-a4 .invoice-a4-sheet th,
-  .print-invoice-a4 .invoice-a4-sheet td {
-    padding: 3px 2px !important;
-  }
-
   .settings-page {
     padding: 0.65rem !important;
   }
@@ -968,7 +1144,8 @@ input, select, textarea {
 
 @media (max-width: 640px) {
   .pos-product-catalog-grid {
-    grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)) !important;
+    grid-template-columns: repeat(auto-fill, minmax(155px, 1fr)) !important;
+    grid-auto-rows: 140px;
     gap: 0.45rem !important;
   }
 
@@ -991,6 +1168,14 @@ input, select, textarea {
   align-items: flex-start;
   gap: 0.45rem;
   min-width: 0;
+}
+
+.storefront-root {
+  padding-bottom: 0;
+}
+
+.storefront-footer {
+  margin-top: auto;
 }
 
 .storefront-footer-business-info {
@@ -1017,12 +1202,28 @@ input, select, textarea {
   transition: background-color 120ms ease, transform 120ms ease;
 }
 
+.storefront-footer-social-links .storefront-review-link {
+  width: auto;
+  min-width: 38px;
+  padding: 0 0.7rem;
+  gap: 0.35rem;
+  border-radius: 999px;
+  color: #7C4A03;
+  font-size: 0.75rem;
+  font-weight: 750;
+  white-space: nowrap;
+}
+
 .storefront-footer-social-links a:hover {
   background: #F3F7F4;
   transform: translateY(-1px);
 }
 
 @media (max-width: 768px) {
+  .storefront-root {
+    padding-bottom: 5.25rem;
+  }
+
   .storefront-footer {
     padding: 1.2rem 0.8rem 1rem !important;
   }
@@ -1049,6 +1250,12 @@ input, select, textarea {
   .storefront-footer-social-links a {
     width: 34px;
     height: 34px;
+  }
+
+  .storefront-footer-social-links .storefront-review-link {
+    width: auto;
+    min-width: 34px;
+    padding: 0 0.55rem;
   }
 }
 
@@ -1204,3 +1411,13 @@ body.theme-cream .hud-pill.active {
   pointer-events: none;
 }
 
+
+@media (max-width: 760px) {
+  .supplier-inward-line {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) !important;
+  }
+
+  .supplier-inward-line > div:first-child {
+    grid-column: 1 / -1;
+  }
+}
