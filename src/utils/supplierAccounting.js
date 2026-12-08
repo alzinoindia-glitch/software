@@ -23,9 +23,46 @@ const unitTaxablePurchaseCost = (unit, fallbackCost = 0, fallbackTaxableCost = n
   return rate > 0 ? getPurchaseCostBreakdown(fallbackCost, rate, true).taxable : Math.max(0, Number(fallbackCost) || 0);
 };
 
-export const getInvoiceItemProfitCost = item => {
+const unitGrossPurchaseCost = (unit, fallbackCost = 0, fallbackGstRate = 0) => {
+  const record = unit?.unitRecord ? { ...unit.unitRecord, ...unit } : (unit || {});
+  const rate = Math.max(0, Number(record.purchaseGstRate ?? fallbackGstRate) || 0);
+  if (record.purchaseCostEntered !== undefined && record.purchaseCostEntered !== null && record.purchaseCostEntered !== '') {
+    return getPurchaseCostBreakdown(record.purchaseCostEntered, rate, record.purchaseCostIncludesGst !== false).gross;
+  }
+  if (record.purchaseCost !== undefined && record.purchaseCost !== null && record.purchaseCost !== '') {
+    return Math.max(0, Number(record.purchaseCost) || 0);
+  }
+  if (record.taxablePurchaseCost !== undefined && record.taxablePurchaseCost !== null && record.taxablePurchaseCost !== '') {
+    const taxable = Math.max(0, Number(record.taxablePurchaseCost) || 0);
+    return getPurchaseCostBreakdown(taxable, rate, false).gross;
+  }
+  return Math.max(0, Number(fallbackCost) || 0);
+};
+
+// A non-GST cash memo/estimate has no output tax to remove from sales. Compare
+// it against the full supplier-paid cost, instead of subtracting input GST a
+// second time from purchase cost. GST invoices continue using taxable cost.
+export const getInvoiceItemProfitCost = (item, { includePurchaseGst = false } = {}) => {
   const quantity = Math.max(0, Number(item?.qty) || 0);
   const soldUnits = item?.soldUnitRecords || [];
+  if (includePurchaseGst) {
+    if (item?.costOfGoods !== undefined && item.costOfGoods !== null && item.costOfGoods !== '') {
+      return Math.max(0, Number(item.costOfGoods) || 0);
+    }
+    if (soldUnits.length) {
+      const soldCount = Math.min(quantity, soldUnits.length);
+      const soldCost = soldUnits.slice(0, soldCount).reduce((sum, unit) => sum + unitGrossPurchaseCost(unit, item?.buyPrice, item?.purchaseGstRate || 0), 0);
+      const fallbackGross = item?.buyPriceIncludesGst === false
+        ? getPurchaseCostBreakdown(item?.buyPrice || 0, item?.purchaseGstRate || 0, false).gross
+        : Math.max(0, Number(item?.buyPrice) || 0);
+      return soldCost + Math.max(0, quantity - soldCount) * fallbackGross;
+    }
+    if (item?.buyPrice !== undefined && item.buyPrice !== null && item.buyPrice !== '') {
+      return (item.buyPriceIncludesGst === false
+        ? getPurchaseCostBreakdown(item.buyPrice, item.purchaseGstRate || 0, false).gross
+        : Math.max(0, Number(item.buyPrice) || 0)) * quantity;
+    }
+  }
   if (soldUnits.length) {
     return soldUnits.slice(0, quantity).reduce((sum, unit) => sum + unitTaxablePurchaseCost(unit, item?.buyPrice, null, item?.purchaseGstRate || 0), 0)
       + Math.max(0, quantity - soldUnits.length) * unitTaxablePurchaseCost(
@@ -47,6 +84,90 @@ export const getInvoiceItemProfitCost = item => {
   return Math.max(0, Number(item?.buyPrice) || 0) * quantity;
 };
 
+const hasAmount = value => value !== undefined && value !== null && value !== '' && Number.isFinite(Number(value));
+
+const grossSavedCost = (item, quantity) => {
+  if (hasAmount(item?.costOfGoods)) return Math.max(0, Number(item.costOfGoods) || 0);
+  const rate = Math.max(0, Number(item?.purchaseGstRate) || 0);
+  const units = item?.soldUnitRecords || [];
+  if (units.length) {
+    const sold = units.slice(0, quantity).reduce((sum, unit) => sum + unitGrossPurchaseCost(unit, item?.buyPrice, rate), 0);
+    const fallback = item?.buyPriceIncludesGst === false
+      ? getPurchaseCostBreakdown(item?.buyPrice || 0, rate, false).gross
+      : Math.max(0, Number(item?.buyPrice) || 0);
+    return sold + Math.max(0, quantity - Math.min(quantity, units.length)) * fallback;
+  }
+  if (hasAmount(item?.buyPrice)) {
+    const entered = Number(item.buyPrice) || 0;
+    return (item.buyPriceIncludesGst === false
+      ? getPurchaseCostBreakdown(entered, rate, false).gross
+      : Math.max(0, entered)) * quantity;
+  }
+  const savedTaxableCost = hasAmount(item?.profitCostOfGoods)
+    ? Number(item.profitCostOfGoods)
+    : hasAmount(item?.profitCostPerUnit)
+      ? Number(item.profitCostPerUnit) * quantity
+      : hasAmount(item?.buyCostBase)
+        ? Number(item.buyCostBase) * quantity
+        : null;
+  return savedTaxableCost === null
+    ? 0
+    : getPurchaseCostBreakdown(savedTaxableCost, rate, false).gross;
+};
+
+// Use input tax credit only when the source purchase record says it was
+// actually claimed. Missing legacy flags default to the full supplier-paid
+// cost; no historical invoice or current stock price is changed.
+export const getInvoiceItemProfitCostForProfit = (item, { marginScheme = false } = {}) => {
+  const quantity = Math.max(0, Number(item?.qty) || 0);
+  if (marginScheme) return getInvoiceItemProfitCost(item, { includePurchaseGst: true });
+
+  const units = item?.soldUnitRecords || [];
+  if (units.length) {
+    const sold = units.slice(0, quantity).reduce((sum, unit) => {
+      const unitClaimsCredit = typeof unit?.inputTaxCreditClaimed === 'boolean'
+        ? unit.inputTaxCreditClaimed
+        : item?.inputTaxCreditClaimed === true;
+      return sum + (unitClaimsCredit
+        ? unitTaxablePurchaseCost(unit, item?.buyPrice, item?.profitCostPerUnit, item?.purchaseGstRate || 0)
+        : unitGrossPurchaseCost(unit, item?.buyPrice, item?.purchaseGstRate || 0));
+    }, 0);
+    const fallbackClaimsCredit = item?.inputTaxCreditClaimed === true;
+    const fallback = fallbackClaimsCredit
+      ? unitTaxablePurchaseCost(null, item?.buyPrice, item?.buyCostBase ?? item?.profitCostPerUnit, item?.purchaseGstRate || 0)
+      : (item?.buyPriceIncludesGst === false
+        ? getPurchaseCostBreakdown(item?.buyPrice || 0, item?.purchaseGstRate || 0, false).gross
+        : Math.max(0, Number(item?.buyPrice) || 0));
+    return sold + Math.max(0, quantity - Math.min(quantity, units.length)) * fallback;
+  }
+
+  if (item?.inputTaxCreditClaimed === true) {
+    // New snapshots carry an explicit taxable profit-cost. For legacy lines
+    // with only costOfGoods, that field is the saved GST-inclusive purchase
+    // total; derive its taxable portion only when the archived line says ITC
+    // was claimed and records a purchase GST rate.
+    if (hasAmount(item?.profitCostOfGoods) || hasAmount(item?.profitCostPerUnit) || hasAmount(item?.buyCostBase)) {
+      return getInvoiceItemProfitCost(item);
+    }
+    if (hasAmount(item?.costOfGoods)) {
+      const gross = Math.max(0, Number(item.costOfGoods) || 0);
+      const rate = Math.max(0, Number(item?.purchaseGstRate) || 0);
+      return rate > 0 ? getPurchaseCostBreakdown(gross, rate, true).taxable : gross;
+    }
+    if (hasAmount(item?.buyPrice)) {
+      const entered = Math.max(0, Number(item.buyPrice) || 0);
+      const rate = Math.max(0, Number(item?.purchaseGstRate) || 0);
+      return item?.buyPriceIncludesGst === false
+        ? entered * quantity
+        : rate > 0
+          ? getPurchaseCostBreakdown(entered, rate, true).taxable * quantity
+          : entered * quantity;
+    }
+    return getInvoiceItemProfitCost(item);
+  }
+  return grossSavedCost(item, quantity);
+};
+
 export const countUniqueSupplierBills = bills => new Set((bills || []).map(getSupplierBillKey)).size;
 
 
@@ -61,7 +182,8 @@ export const getSupplierUnitCostBreakdown = ({
   supplierId = '',
   supplierName = '',
   fallbackTaxableUnitCost = null,
-  fallbackGstRate = 0
+  fallbackGstRate = 0,
+  fallbackInputTaxCreditClaimed = false
 } = {}) => {
   const count = Math.max(0, Math.floor(Number(quantity) || 0));
   const fallbackCost = Math.max(0, Number(fallbackUnitCost) || 0);
@@ -70,6 +192,7 @@ export const getSupplierUnitCostBreakdown = ({
   const allocations = new Map();
   let totalCost = 0;
   let taxableCostTotal = 0;
+  let profitCostTotal = 0;
 
   const addAllocation = (unit, unitCost) => {
     if (!unit?.supplierId) return;
@@ -95,6 +218,12 @@ export const getSupplierUnitCostBreakdown = ({
       : fallbackCost;
     totalCost += unitCost;
     taxableCostTotal += unitTaxablePurchaseCost(unit, unitCost, fallbackTaxableUnitCost, fallbackGstRate);
+    const unitClaimsCredit = typeof unit?.inputTaxCreditClaimed === 'boolean'
+      ? unit.inputTaxCreditClaimed
+      : fallbackInputTaxCreditClaimed === true;
+    profitCostTotal += unitClaimsCredit
+      ? unitTaxablePurchaseCost(unit, unitCost, fallbackTaxableUnitCost, fallbackGstRate)
+      : unitGrossPurchaseCost(unit, unitCost, fallbackGstRate);
     addAllocation(unit, unitCost);
   });
 
@@ -102,6 +231,14 @@ export const getSupplierUnitCostBreakdown = ({
   totalCost += untrackedQuantity * fallbackCost;
   const fallbackTaxableCost = unitTaxablePurchaseCost(null, fallbackCost, fallbackTaxableUnitCost, fallbackGstRate);
   taxableCostTotal += untrackedQuantity * fallbackTaxableCost;
+  const fallbackProfitCost = fallbackInputTaxCreditClaimed === true
+    ? fallbackTaxableCost
+    : fallbackCost > 0
+      ? unitGrossPurchaseCost(null, fallbackCost, fallbackGstRate)
+      : (fallbackTaxableUnitCost !== null && fallbackTaxableUnitCost !== undefined
+        ? getPurchaseCostBreakdown(fallbackTaxableUnitCost, fallbackGstRate, false).gross
+        : 0);
+  profitCostTotal += untrackedQuantity * fallbackProfitCost;
   if (!allocations.size && supplierId) {
     allocations.set(String(supplierId), {
       supplierId: String(supplierId),
@@ -123,7 +260,9 @@ export const getSupplierUnitCostBreakdown = ({
     totalCost: Math.round((totalCost + Number.EPSILON) * 100) / 100,
     averageUnitCost: count ? totalCost / count : fallbackCost,
     taxableCostTotal: Math.round((taxableCostTotal + Number.EPSILON) * 100) / 100,
+    profitCostTotal: Math.round((profitCostTotal + Number.EPSILON) * 100) / 100,
     averageTaxableUnitCost: count ? taxableCostTotal / count : fallbackTaxableCost,
+    averageProfitCost: count ? profitCostTotal / count : (fallbackInputTaxCreditClaimed ? fallbackTaxableCost : fallbackCost),
     supplierAllocations,
     soldUnitRecords: selectedUnits.map(unit => {
       const storedCost = unit?.purchaseCost;
@@ -144,6 +283,7 @@ export const getSupplierUnitCostBreakdown = ({
         purchaseCostEntered: unit.purchaseCostEntered,
         purchaseCostIncludesGst: unit.purchaseCostIncludesGst,
         purchaseGstRate: unit.purchaseGstRate,
+        inputTaxCreditClaimed: typeof unit.inputTaxCreditClaimed === 'boolean' ? unit.inputTaxCreditClaimed : fallbackInputTaxCreditClaimed === true,
         taxablePurchaseCost: unit.taxablePurchaseCost,
         unitRecord: unit.unitRecord || null
       };

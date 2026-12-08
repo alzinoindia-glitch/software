@@ -14,7 +14,8 @@ const tokenFor = (portal, expiresAt = Math.floor(Date.now() / 1000) + 300) => {
 const installWindow = (token, portal) => {
   const values = new Map([
     ['ALZINO_ERP_AUTHENTICATOR_TOKEN', token],
-    ['ALZINO_ERP_AUTHENTICATOR_PORTAL', portal]
+    ['ALZINO_ERP_AUTHENTICATOR_PORTAL', portal],
+    ['ALZINO_ERP_SUPABASE_AUTH_SESSION', JSON.stringify({ access_token: token, refresh_token: 'refresh-token' })]
   ]);
   globalThis.window = {
     sessionStorage: {

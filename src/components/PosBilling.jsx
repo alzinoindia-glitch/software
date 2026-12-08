@@ -48,8 +48,9 @@ import { openWhatsAppInvoice } from '../utils/whatsappAutomation';
 import { lookupProductByBarcodeOrImei } from '../utils/productSuggestions';
 import { applySaleDiscount, getPurchaseCostBreakdown, getSalePriceBreakdown } from '../utils/gstPricing';
 import { findProductFromScan, STANDARD_PRODUCT_TERMS_PRESETS, normalizeProductTerms } from '../utils/productTerms';
-import { BASE_CATEGORIES, isUsedMobileProduct, normalizeProductCategory, productCategoriesMatch } from '../utils/customTaxonomy';
-import { getInvoiceItemProfitCost, getSupplierUnitCostBreakdown } from '../utils/supplierAccounting';
+import { BASE_CATEGORIES, isImeiTrackedCategory, isUsedMobileProduct, normalizeProductCategory, productCategoriesMatch } from '../utils/customTaxonomy';
+import { getSupplierUnitCostBreakdown } from '../utils/supplierAccounting';
+import { getInvoiceProfitSummary } from '../utils/profitAccounting';
 
 const getPosGstRate = item => {
   const rate = Number(item?.gstRate);
@@ -59,14 +60,29 @@ const getPosGstRate = item => {
 const getPosPriceIncludesGst = (item, defaultValue) => typeof item?.priceIncludesGst === 'boolean' ? item.priceIncludesGst : defaultValue;
 
 const isMobileStockCategory = category => {
-  const value = String(category || '').trim().toLowerCase();
-  return ['new mobiles', 'used mobiles', 'feature phones', 'mobile', 'mobiles'].includes(value) || /smartphone|feature phone|handset/.test(value);
+  return isImeiTrackedCategory(category);
+};
+
+const normalizeTrackedIdentifiers = value => {
+  const entries = Array.isArray(value) ? value : (typeof value === 'string' ? value.split(/[\n,;]+/) : []);
+  return [...new Set(entries.flatMap(entry => {
+    if (typeof entry === 'string') return [entry.trim()];
+    if (!entry || typeof entry !== 'object') return [];
+    return [entry.imei1, entry.imei2, entry.imei, entry.serialNumber].map(item => String(item || '').trim());
+  }).filter(Boolean))];
 };
 
 const POS_CATEGORY_LABELS = {
   'Mobile Accessories': 'Accessories',
   'Home Appliances': 'Appliances',
 };
+
+const normalizePosSearch = value => String(value ?? '')
+  .normalize('NFKD')
+  .replace(/[\u0300-\u036f]/g, '')
+  .toLowerCase()
+  .replace(/[^a-z0-9]+/g, ' ')
+  .trim();
 
 function getPosCategoryBucket(item) {
   if (isUsedMobileProduct(item)) return 'Used Mobiles';
@@ -235,9 +251,35 @@ export default function PosBilling({
     return [...new Set(values)].sort((a, b) => a.localeCompare(b));
   }, [inventory, selectedCategory]);
 
-  // Smart Multi-keyword filter inventory (matches name, brand, description, barcode, imeis)
+  // Build the searchable text once per inventory update instead of rebuilding
+  // a large identifier string on every key stroke.
+  const productSearchIndex = useMemo(() => inventory.map(item => {
+    const units = Array.isArray(item.units) ? item.units : [];
+    const serials = [item.serialNumber, item.serialNumbers, item.imei, item.imeis, item.barcodes]
+      .flatMap(value => Array.isArray(value) ? value : [value])
+      .flatMap(value => value && typeof value === 'object'
+        ? [value.imei, value.imei1, value.imei2, value.serialNumber, value.barcode]
+        : [value]);
+    const unitDetails = units.flatMap(unit => [
+      unit?.name, unit?.productName, unit?.model, unit?.variant, unit?.color,
+      unit?.imei, unit?.imei1, unit?.imei2, unit?.serialNumber, unit?.barcode,
+      unit?.sku, unit?.productCode
+    ]);
+    const searchableText = normalizePosSearch([
+      item.name, item.productName, item.title, item.brand, item.model,
+      item.modelNumber, item.variant, item.color, item.ram, item.storage,
+      item.category, item.subCategory, item.description, item.barcode,
+      item.sku, item.productCode, item.hsnCode, ...serials, ...unitDetails
+    ].filter(value => value != null && value !== '').join(' '));
+    return { item, searchableText };
+  }), [inventory]);
+
+  // Search all products by their labels and identifiers, regardless of the
+  // current browse category or GST chip. Those filters still apply to browsing.
   const filteredProducts = useMemo(() => {
-    return inventory.filter(item => {
+    const query = normalizePosSearch(searchTerm);
+    const queryWords = query ? query.split(/\s+/).filter(Boolean) : [];
+    return productSearchIndex.filter(({ item, searchableText }) => {
       const matchesCategory = selectedCategory === 'All' || getPosCategoryBucket(item) === selectedCategory;
       const productSubcategory = selectedCategory === 'Other' ? (item.subCategory || item.category) : item.subCategory;
       const matchesSubcategory = selectedSubcategory === 'All' || String(productSubcategory || '').trim() === selectedSubcategory;
@@ -247,28 +289,10 @@ export default function PosBilling({
         (posTaxFilter === 'gst' && isItemGst) ||
         (posTaxFilter === 'non-gst' && !isItemGst);
 
-      const q = searchTerm.toLowerCase().trim();
-      if (!q) return matchesCategory && matchesSubcategory && matchesTax;
-
-      const words = q.split(/\s+/).filter(Boolean);
-      const haystack = [
-        item.name || '',
-        item.brand || '',
-        item.model || '',
-        item.color || '',
-        item.ram || '',
-        item.storage || '',
-        item.category || '',
-        item.description || '',
-        item.barcode || '',
-        ...(item.barcodes || []),
-        ...(item.serialNumbers || item.imeis || []),
-        ...((item.units || []).flatMap(u => [u.imei1, u.imei2, u.serialNumber, u.barcode, u.color].filter(Boolean)))
-      ].join(' ').toLowerCase();
-
-      return matchesCategory && matchesSubcategory && matchesTax && words.every(word => haystack.includes(word));
+      if (queryWords.length) return queryWords.every(word => searchableText.includes(word));
+      return matchesCategory && matchesSubcategory && matchesTax;
     });
-  }, [inventory, selectedCategory, selectedSubcategory, posTaxFilter, searchTerm]);
+  }, [productSearchIndex, selectedCategory, selectedSubcategory, posTaxFilter, searchTerm]);
 
   useEffect(() => {
     setCatalogLimit(80);
@@ -280,13 +304,20 @@ export default function PosBilling({
   );
 
   const getTrackedUnits = (product) => {
+    const productImeis = normalizeTrackedIdentifiers(product.imeis);
+    const productSerials = normalizeTrackedIdentifiers(product.serialNumbers);
+    const isMobile = isMobileStockCategory(product.category);
     if (Array.isArray(product.units) && product.units.length > 0) {
-      return product.units.map(unit => ({
-        id: unit.imei1 || unit.imei2 || unit.serialNumber || unit.barcode || '',
-        imei: unit.imei1 || unit.imei2 || '',
-        imei1: unit.imei1 || '',
-        imei2: unit.imei2 || '',
-        serialNumber: unit.serialNumber || '',
+      const units = product.units.map((unit, index) => {
+        const imei1 = unit.imei1 || (isMobile ? productImeis[index] || '' : '');
+        const imei2 = unit.imei2 || '';
+        const serialNumber = unit.serialNumber || (!isMobile ? productSerials[index] || '' : '');
+        return {
+        id: imei1 || imei2 || serialNumber || unit.barcode || unit.id || unit.unitId || '',
+        imei: imei1 || imei2,
+        imei1,
+        imei2,
+        serialNumber,
         barcode: unit.barcode || '',
         supplierId: unit.supplierId || '',
         supplierName: unit.supplierName || '',
@@ -295,15 +326,32 @@ export default function PosBilling({
         purchaseCostEntered: unit.purchaseCostEntered,
         purchaseCostIncludesGst: unit.purchaseCostIncludesGst,
         purchaseGstRate: unit.purchaseGstRate,
-        unitRecord: { ...unit }
-      })).filter(unit => unit.id);
+        inputTaxCreditClaimed: unit.inputTaxCreditClaimed,
+        unitRecord: { ...unit, ...(imei1 ? { imei1 } : {}), ...(imei2 ? { imei2 } : {}), ...(serialNumber ? { serialNumber } : {}) }
+      };}).filter(unit => unit.id);
+      // Legacy inventory can have identifiers on the product record without
+      // a matching per-unit row. Preserve those so POS selection and invoices
+      // still carry the actual serial/IMEI instead of only an internal barcode.
+      const knownIdentifiers = new Set(units.flatMap(unit => [unit.imei1, unit.imei2, unit.serialNumber].filter(Boolean).map(String)));
+      const legacyIdentifiers = isMobile ? productImeis : productSerials;
+      legacyIdentifiers.forEach(identifier => {
+        if (knownIdentifiers.has(String(identifier)) || units.length >= Number(product.stock || Infinity)) return;
+        knownIdentifiers.add(String(identifier));
+        units.push({
+          id: String(identifier), imei: isMobile ? String(identifier) : '',
+          imei1: isMobile ? String(identifier) : '', imei2: '',
+          serialNumber: isMobile ? '' : String(identifier), barcode: '',
+          supplierId: '', supplierName: '', supplierBillId: '', unitRecord: null
+        });
+      });
+      return units;
     }
-    return [...new Set([...(product.serialNumbers || []), ...(product.imeis || [])])].map(identifier => ({
+    return [...new Set([...productSerials, ...productImeis])].map(identifier => ({
       id: identifier,
-      imei: (product.imeis || []).includes(identifier) ? identifier : '',
-      imei1: (product.imeis || []).includes(identifier) ? identifier : '',
+      imei: productImeis.includes(identifier) ? identifier : '',
+      imei1: productImeis.includes(identifier) ? identifier : '',
       imei2: '',
-      serialNumber: (product.serialNumbers || []).includes(identifier) ? identifier : '',
+      serialNumber: productSerials.includes(identifier) ? identifier : '',
       barcode: (product.barcodes || []).includes(identifier) ? identifier : '',
       unitRecord: null
     }));
@@ -317,9 +365,10 @@ export default function PosBilling({
     fallbackTaxableUnitCost: item.buyCostBase !== undefined && item.buyCostBase !== null
       ? item.buyCostBase
       : (item.buyPriceIncludesGst !== undefined
-        ? getPurchaseCostBreakdown(item.buyPrice, item.purchaseGstRate ?? item.gstRate, true).taxable
+        ? getPurchaseCostBreakdown(item.buyPrice, item.purchaseGstRate ?? item.gstRate, item.buyPriceIncludesGst !== false).taxable
         : null),
     fallbackGstRate: item.purchaseGstRate ?? item.gstRate,
+    fallbackInputTaxCreditClaimed: item.inputTaxCreditClaimed === true,
     supplierId: item.supplierId,
     supplierName: item.supplierName
   });
@@ -379,7 +428,7 @@ export default function PosBilling({
           return prev;
         }
 
-        const assignedImeis = assignedUnits.map(unit => unit.imei).filter(Boolean);
+        const assignedImeis = assignedUnits.map(unit => unit.imei || unit.serialNumber).filter(Boolean);
 
         return prev.map(item => {
           if (item.id === product.id) {
@@ -406,7 +455,7 @@ export default function PosBilling({
         }
         const initialImeis = specificImei
           ? [specificImei]
-          : initialUnits.map(unit => unit.imei).filter(Boolean);
+          : initialUnits.map(unit => unit.imei || unit.serialNumber).filter(Boolean);
         return [
           ...prev,
           {
@@ -538,11 +587,13 @@ export default function PosBilling({
           const nextUnit = trackedUnits.find(unit => !selectedUnitIds.includes(unit.id));
           if (!nextUnit) return item;
           selectedUnitIds.push(nextUnit.id);
-          if (nextUnit.imei) updatedImeis.push(nextUnit.imei);
+          const identifier = nextUnit.imei || nextUnit.serialNumber;
+          if (identifier) updatedImeis.push(identifier);
         } else if (delta < 0 && selectedUnitIds.length > 0) {
           const removedId = selectedUnitIds.pop();
           const removedUnit = trackedUnits.find(unit => unit.id === removedId);
-          if (removedUnit?.imei) updatedImeis = updatedImeis.filter(imei => imei !== removedUnit.imei);
+          const identifier = removedUnit?.imei || removedUnit?.serialNumber;
+          if (identifier) updatedImeis = updatedImeis.filter(imei => imei !== identifier);
         } else if (delta > 0 && item.allImeis.length > 0) {
           const nextAvailable = item.allImeis.find(im => !updatedImeis.includes(im));
           if (!nextAvailable) return item;
@@ -733,7 +784,7 @@ export default function PosBilling({
   // Total line profit (for admin mode)
   const totalProfit = discountedSaleLines.reduce((sum, line) => {
     const cost = getCartCostBreakdown(line.item);
-    return sum + line.totals.taxable - cost.taxableCostTotal;
+    return sum + line.totals.taxable - cost.profitCostTotal;
   }, 0);
   const totalCostCoverage = discountedSaleLines.every(({ item }) =>
     Number(item.buyPrice || 0) > 0 || Number(item.buyCostBase || 0) > 0 || (item.allTrackedUnits || []).some(unit =>
@@ -934,6 +985,7 @@ export default function PosBilling({
     const newInvoice = {
       invoiceNo,
       date: today,
+      subtotalBeforeDiscount: undiscountedGross,
       isNonGst,
       priceIncludesGst: !isNonGst && saleLines.every(line => line.priceIncludesGst),
       invoiceType: isNonGst ? 'Cash Memo' : 'GST Tax Invoice',
@@ -978,15 +1030,16 @@ export default function PosBilling({
         buyPrice: cost.averageUnitCost,
         costOfGoods: cost.totalCost,
         purchaseGstRate: item.purchaseGstRate ?? item.gstRate ?? 0,
-        profitCostPerUnit: cost.averageTaxableUnitCost,
-        profitCostOfGoods: cost.taxableCostTotal,
+        inputTaxCreditClaimed: item.inputTaxCreditClaimed === true,
+        profitCostPerUnit: cost.averageProfitCost,
+        profitCostOfGoods: cost.profitCostTotal,
         unattributedSupplierQuantity: cost.unattributedQuantity,
         soldUnitRecords: cost.soldUnitRecords,
         gstRate: isNonGst ? 0 : item.gstRate,
         taxable: tax.taxable,
         gstAmount: tax.gst,
         total: tax.gross,
-        profit: tax.taxable - cost.taxableCostTotal,
+        profit: tax.taxable - cost.profitCostTotal,
         warranty: item.warrantyIncluded ? (item.warranty || '').trim() : '',
         termsAndConditions: normalizeProductTerms(item.termsAndConditions),
         supplierAllocations: cost.supplierAllocations,
@@ -1148,7 +1201,7 @@ export default function PosBilling({
         total: discountedBreakdowns[index].gross,
         taxable: discountedBreakdowns[index].taxable,
         gstAmount: discountedBreakdowns[index].gst,
-        profit: discountedBreakdowns[index].taxable - getInvoiceItemProfitCost(it)
+        profit: null
       })),
       taxableAmount: taxable,
       cgstTotal: cgst,
@@ -1161,8 +1214,12 @@ export default function PosBilling({
       balanceDue: khata,
       khataDue: khata,
       paymentStatus: isEmiInvoice ? 'EMI_SANCTIONED' : (khata > 0 ? 'PARTIAL' : 'PAID'),
-      totalProfit: discountedBreakdowns.reduce((sum, breakdown, index) => sum + breakdown.taxable - getInvoiceItemProfitCost(invoiceToEdit.items[index]), 0)
+      totalProfit: null
     };
+    updatedInvoice.subtotalBeforeDiscount = itemBreakdowns.reduce((sum, breakdown) => sum + breakdown.gross, 0);
+    const updatedProfitSummary = getInvoiceProfitSummary(updatedInvoice);
+    updatedInvoice.items = updatedInvoice.items.map((item, index) => ({ ...item, profit: updatedProfitSummary.lines[index]?.profit ?? null }));
+    updatedInvoice.totalProfit = updatedProfitSummary.profit;
 
     const previousInvoice = invoices.find(inv => inv.invoiceNo === updatedInvoice.invoiceNo) || invoiceToEdit;
     if (hasInvoiceStockChanges(previousInvoice, updatedInvoice)) {

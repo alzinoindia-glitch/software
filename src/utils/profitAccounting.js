@@ -1,5 +1,5 @@
-import { applySaleDiscount, getPurchaseCostBreakdown, getSalePriceBreakdown } from './gstPricing.js';
-import { getInvoiceItemProfitCost } from './supplierAccounting.js';
+import { applySaleDiscount, getSalePriceBreakdown } from './gstPricing.js';
+import { getInvoiceItemProfitCostForProfit } from './supplierAccounting.js';
 
 const amount = value => {
   const number = Number(value);
@@ -13,6 +13,11 @@ const getLineSaleBreakdown = (item, invoice) => {
   const gross = hasValue(item?.total)
     ? Math.max(0, amount(item.total))
     : Math.max(0, amount(item?.rate) * quantity);
+
+  // Older cash memos could carry GST-split fields from the POS even though
+  // the invoice was explicitly marked Non-GST. Their billed amount is the
+  // gross sale value; do not reuse a stale taxable/GST split for profit.
+  if (invoice?.isNonGst === true) return { gross, taxable: gross, gst: 0 };
 
   // New invoices persist this exact post-discount tax split. Keep it as the
   // source of truth instead of deriving GST a second time from the grand total.
@@ -41,27 +46,17 @@ const hasRecordedPurchaseCost = (item, invoice) => hasValue(item?.profitCostOfGo
   || (hasValue(item?.buyPrice) && (invoice?.isNonGst || item?.buyPriceIncludesGst === false
     || (hasValue(item?.purchaseGstRate) && item?.buyPriceIncludesGst === true)));
 
-const getItemTaxableCost = (item, invoice) => {
-  const quantity = Math.max(0, amount(item?.qty));
-  if ((item?.soldUnitRecords || []).length) return getInvoiceItemProfitCost(item);
-  if (hasValue(item?.profitCostPerUnit)) return Math.max(0, amount(item.profitCostPerUnit) * quantity);
-  if (hasValue(item?.buyCostBase)) return Math.max(0, amount(item.buyCostBase) * quantity);
-  if (hasValue(item?.profitCostOfGoods)) return Math.max(0, amount(item.profitCostOfGoods));
-  if (hasValue(item?.costOfGoods)) {
-    const totalCost = Math.max(0, amount(item.costOfGoods));
-    return Number(item.purchaseGstRate) > 0 && item.buyPriceIncludesGst !== false
-      ? getPurchaseCostBreakdown(totalCost, item.purchaseGstRate, true).taxable
-      : totalCost;
-  }
-  const unitCost = Math.max(0, amount(item?.buyPrice));
-  if (invoice?.isNonGst || item?.buyPriceIncludesGst === false || !Number(item?.purchaseGstRate)) return unitCost * quantity;
-  return getPurchaseCostBreakdown(unitCost, item.purchaseGstRate, true).taxable * quantity;
-};
+const isMarginSchemeLine = (item, invoice, itemCount) => item?.isUsedMobileMarginScheme === true
+  || (invoice?.isUsedMobileMarginScheme === true && (
+    itemCount === 1 || String(item?.category || '').trim().toLowerCase() === 'used mobiles'
+  ));
 
 /**
- * Summarize one invoice on a GST-exclusive basis. GST collected from customers
- * and recoverable input GST are excluded from profit and margin. Missing cost
- * data stays unknown rather than being presented as zero profit.
+ * Summarize profit on a consistent tax basis: GST invoices use taxable sales
+ * and purchase costs, while non-GST estimates compare gross sales and costs.
+ * Missing cost data stays unknown rather than being presented as zero profit.
+ * Historical summaries are recalculated from saved line/cost snapshots at
+ * read time without mutating stored invoices.
  */
 export const getInvoiceProfitSummary = (invoice = {}) => {
   const items = Array.isArray(invoice.items) ? invoice.items : [];
@@ -73,17 +68,19 @@ export const getInvoiceProfitSummary = (invoice = {}) => {
   const lines = applySaleDiscount(sourceLines, discount).map((line, index) => {
     const item = items[index];
     const costKnown = hasRecordedPurchaseCost(item, invoice);
-    const cost = costKnown ? roundMoney(getItemTaxableCost(item, invoice)) : null;
+    const marginScheme = isMarginSchemeLine(item, invoice, items.length);
+    const cost = costKnown ? roundMoney(getInvoiceItemProfitCostForProfit(item, { marginScheme })) : null;
     const recordedProfit = hasValue(item?.profit) ? roundMoney(item.profit) : null;
-    const profit = cost !== null ? roundMoney(line.taxable - cost) : recordedProfit;
+    const revenue = marginScheme ? roundMoney(line.gross - line.gst) : line.taxable;
+    const profit = cost !== null ? roundMoney(revenue - cost) : recordedProfit;
     return {
       item,
-      revenue: roundMoney(line.taxable),
+      revenue: roundMoney(revenue),
       gst: roundMoney(line.gst),
       gross: roundMoney(line.gross),
       cost,
       profit,
-      marginPct: profit !== null && line.taxable > 0 ? profit / line.taxable * 100 : null
+      marginPct: profit !== null && revenue > 0 ? profit / revenue * 100 : null
     };
   });
 

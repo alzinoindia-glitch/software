@@ -1,5 +1,5 @@
 import { createClient } from '@supabase/supabase-js';
-import { getAuthenticatorAccessToken } from './authenticatorSession';
+import { authenticatorSessionStorage } from './authenticatorSession';
 
 export const DEFAULT_SUPABASE_URL = 'https://iaugdtkalwjcwnjadony.supabase.co';
 
@@ -53,13 +53,13 @@ export const getSupabaseClient = () => {
   lastUrl = url;
   lastKey = anonKey;
   cachedClient = createClient(url, anonKey, {
-    // Supabase issues an access token only after the server verifies the TOTP.
-    // The browser keeps that token in memory-backed sessionStorage for RLS.
-    accessToken: async () => getAuthenticatorAccessToken(),
     auth: {
-      persistSession: false,
-      autoRefreshToken: false,
-      detectSessionInUrl: false
+      // Keep staff sessions scoped to this browser tab, while allowing the SDK
+      // to rotate short-lived access tokens using Supabase's refresh token.
+      persistSession: true,
+      autoRefreshToken: true,
+      detectSessionInUrl: false,
+      storage: authenticatorSessionStorage
     }
   });
 

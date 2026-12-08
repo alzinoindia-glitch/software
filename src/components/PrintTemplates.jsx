@@ -4,6 +4,7 @@ import { createPortal } from 'react-dom';
 import { renderBarcodeSvg, renderCodeSvg, getUpiQrUrl } from '../utils/barcode';
 import { buildProductScanUrl, normalizeProductTerms } from '../utils/productTerms';
 import { getInvoicePrintZoom } from '../utils/printLayout';
+import { getInvoiceSubtotalBeforeDiscount } from '../utils/invoiceTotals';
 import { isImeiTrackedCategory } from '../utils/customTaxonomy';
 import AlzinoLogo from './AlzinoLogo';
 
@@ -51,8 +52,8 @@ export default function PrintTemplates({
     if (activeFormat === 'a4') {
       const sheet = printContainerRef.current?.querySelector('.invoice-a4-sheet');
       if (sheet) {
-        // Leave a small safety margin inside the A4 page at 96 DPI.
-        const printableHeight = (287 / 25.4) * 96;
+        // Keep long bills inside one A4 page with room for printer-safe edges.
+        const printableHeight = (280 / 25.4) * 96;
         const contentHeight = Math.max(sheet.scrollHeight, sheet.getBoundingClientRect().height);
         const zoom = getInvoicePrintZoom(contentHeight, printableHeight);
         sheet.style.setProperty('--invoice-print-zoom', String(zoom));
@@ -263,11 +264,18 @@ export default function PrintTemplates({
 
             {/* Totals */}
             <div style={{ borderTop: '1px dashed #000', paddingTop: '2mm', marginBottom: '2mm', fontSize: '10px' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                <span>SUBTOTAL (BEFORE DISCOUNT{!printData.isNonGst ? ', GST INCLUDED' : ''}):</span>
+                <span>₹{getInvoiceSubtotalBeforeDiscount(printData).toLocaleString('en-IN')}</span>
+              </div>
+              {printData.discount > 0 && <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                <span>DISCOUNT:</span><span>-₹{Number(printData.discount).toLocaleString('en-IN')}</span>
+              </div>}
               {!printData.isNonGst ? (
                 <>
                   <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                    <span>TAXABLE SUB-TOTAL:</span>
-                    <span>₹{printData.taxableAmount ? printData.taxableAmount.toFixed(2) : printData.subtotal}</span>
+                    <span>TAXABLE VALUE AFTER DISCOUNT:</span>
+                    <span>₹{Number(printData.taxableAmount ?? printData.subtotal ?? 0).toFixed(2)}</span>
                   </div>
                   <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                     <span>CGST (9%):</span>
@@ -278,19 +286,7 @@ export default function PrintTemplates({
                     <span>₹{printData.sgstTotal ? printData.sgstTotal.toFixed(2) : '0.00'}</span>
                   </div>
                 </>
-              ) : (
-                <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                  <span>ITEM SUB-TOTAL:</span>
-                  <span>₹{printData.taxableAmount ? printData.taxableAmount.toFixed(2) : printData.subtotal}</span>
-                </div>
-              )}
-
-              {printData.discount > 0 && (
-                <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                  <span>{printData.discountIncludedInTaxBreakdown ? 'DISCOUNT (INCLUDED ABOVE):' : 'DISCOUNT:'}</span>
-                  <span>{printData.discountIncludedInTaxBreakdown ? `₹${printData.discount}` : `-₹${printData.discount}`}</span>
-                </div>
-              )}
+              ) : null}
               
               <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '13px', fontWeight: 'bold', borderTop: '1px solid #000', marginTop: '2mm', paddingTop: '1mm' }}>
                 <span>{printData.isRepairInvoice ? 'TOTAL SERVICE CHARGE:' : 'NET TOTAL:'}</span>
@@ -726,11 +722,18 @@ export default function PrintTemplates({
                   {/* Totals Summary */}
                   <div style={{ border: '1px solid #CCC', borderRadius: '4px', padding: '4mm', background: '#FFF' }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '2px' }}>
-                      <span>{printData.isNonGst ? 'Subtotal Amount:' : 'Total Taxable Value:'}</span>
-                      <span style={{ fontFamily: 'monospace' }}>₹{printData.taxableAmount ? printData.taxableAmount.toFixed(2) : printData.subtotal}</span>
+                      <span>Subtotal before discount{!printData.isNonGst ? ' (GST included)' : ''}:</span>
+                      <span style={{ fontFamily: 'monospace' }}>₹{getInvoiceSubtotalBeforeDiscount(printData).toLocaleString('en-IN')}</span>
                     </div>
+                    {printData.discount > 0 && <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '2px', color: '#10B981' }}>
+                      <span>Discount:</span><span style={{ fontFamily: 'monospace' }}>-₹{Number(printData.discount).toLocaleString('en-IN')}</span>
+                    </div>}
                     {!printData.isNonGst && (
                       <>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '2px' }}>
+                          <span>Total taxable value after discount:</span>
+                          <span style={{ fontFamily: 'monospace' }}>₹{Number(printData.taxableAmount ?? printData.subtotal ?? 0).toFixed(2)}</span>
+                        </div>
                         <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '2px' }}>
                           <span>Central GST (CGST 9%):</span>
                           <span style={{ fontFamily: 'monospace' }}>₹{printData.cgstTotal ? printData.cgstTotal.toFixed(2) : '0.00'}</span>
@@ -740,12 +743,6 @@ export default function PrintTemplates({
                           <span style={{ fontFamily: 'monospace' }}>₹{printData.sgstTotal ? printData.sgstTotal.toFixed(2) : '0.00'}</span>
                         </div>
                       </>
-                    )}
-                    {printData.discount > 0 && (
-                      <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '2px', color: '#10B981' }}>
-                        <span>Special Discount:</span>
-                        <span style={{ fontFamily: 'monospace' }}>-₹{printData.discount}</span>
-                      </div>
                     )}
                     <div style={{ display: 'flex', justifyContent: 'space-between', borderTop: '2px solid #3B60C5', marginTop: '3mm', paddingTop: '2mm', fontSize: '16px', fontWeight: 800, color: '#3B60C5' }}>
                       <span>{printData.isRepairInvoice ? 'TOTAL SERVICE AMOUNT:' : (printData.isNonGst ? 'TOTAL AMOUNT:' : 'GRAND TOTAL:')}</span>
