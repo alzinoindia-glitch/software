@@ -41,6 +41,7 @@ test('extracts product rows from a variable supplier table with wrapped descript
     unitCost: 118,
     gstRate: 18,
     unitCostIncludesGst: true,
+    gstAmountPerUnit: 18,
     identifiers: [],
     imei1Values: [],
     imei2Values: []

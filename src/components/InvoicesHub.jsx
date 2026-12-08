@@ -1,8 +1,9 @@
 import { getLocalDateString } from '../utils/dateUtils';
 import React, { useState, useMemo } from 'react';
 import { hasInvoiceStockChanges, reconcileCustomerAfterInvoiceEdit } from '../utils/invoiceEditAccounting';
-import { applySaleDiscount, getSalePriceBreakdown } from '../utils/gstPricing';
+import { applySaleDiscount, getSalePriceBreakdown, getSecondHandMarginBreakdown } from '../utils/gstPricing';
 import { getInvoiceProfitSummary } from '../utils/profitAccounting';
+import { getInvoiceSubtotalBeforeDiscount } from '../utils/invoiceTotals';
 import { isImeiTrackedCategory } from '../utils/customTaxonomy';
 import { 
   FileText, 
@@ -182,6 +183,7 @@ export default function InvoicesHub({
     if (role !== 'admin' || !invoiceToEdit) return;
 
     const isNonGstInv = invoiceToEdit.isNonGst;
+    const isMarginScheme = invoiceToEdit.isUsedMobileMarginScheme === true;
     const disc = Number(invoiceToEdit.discount) || 0;
     const itemBreakdowns = invoiceToEdit.items.map(item => getSalePriceBreakdown(
       item.rate,
@@ -191,7 +193,15 @@ export default function InvoicesHub({
       !isNonGstInv
     ));
     const appliedDiscount = Math.min(itemBreakdowns.reduce((sum, item) => sum + item.gross, 0), Math.max(0, disc));
-    const discountedBreakdowns = applySaleDiscount(itemBreakdowns, appliedDiscount);
+    const discountedSaleBreakdowns = applySaleDiscount(itemBreakdowns, appliedDiscount);
+    const discountedBreakdowns = isMarginScheme
+      ? discountedSaleBreakdowns.map((sale, index) => {
+        const item = invoiceToEdit.items[index];
+        const quantity = Math.max(1, Number(item.qty) || 1);
+        const grossCost = Number(item.costOfGoods ?? item.profitCostOfGoods ?? (Number(item.buyPrice || 0) * quantity));
+        return getSecondHandMarginBreakdown(sale.gross, grossCost, Number(item.gstRate ?? 18));
+      })
+      : discountedSaleBreakdowns;
     const taxable = discountedBreakdowns.reduce((sum, item) => sum + item.taxable, 0);
     const gst = discountedBreakdowns.reduce((sum, item) => sum + item.gst, 0);
     const grand = discountedBreakdowns.reduce((sum, item) => sum + item.gross, 0);
@@ -226,6 +236,7 @@ export default function InvoicesHub({
     const updatedInvoice = {
       ...invoiceToEdit,
       items: editedItems.map((item, index) => ({ ...item, profit: editedProfitSummary.lines[index]?.profit ?? null })),
+      subtotalBeforeDiscount: itemBreakdowns.reduce((sum, breakdown) => sum + breakdown.gross, 0),
       taxableAmount: taxable,
       cgstTotal: cgst,
       sgstTotal: sgst,
@@ -288,7 +299,7 @@ export default function InvoicesHub({
     let csv = "data:text/csv;charset=utf-8,";
     csv += "Invoice No,Date,Category,Type,Customer Name,Phone,Address,Items,Payment Mode,Subtotal,Taxable,GST Amount,Discount,Grand Total,Profit,Khata Due\n";
 
-    filteredInvoices.forEach(inv => {
+    filteredInvoices.forEach((inv, invoiceIndex) => {
       const typeDesc = inv.isRepairInvoice ? 'Repair Service' : inv.isRefurbishedResale ? 'Refurbished Mobile' : 'POS Product Sale';
       const itemsDesc = (inv.items || []).map(i => `${i.name} (x${i.qty})`).join('; ');
       const gstAmt = (inv.cgstTotal || 0) + (inv.sgstTotal || 0);
@@ -303,12 +314,12 @@ export default function InvoicesHub({
         `"${(inv.customerAddress || '').replace(/"/g, '""')}"`,
         `"${itemsDesc.replace(/"/g, '""')}"`,
         inv.paymentMode || '',
-        inv.subtotal || inv.grandTotal,
+        getInvoiceSubtotalBeforeDiscount(inv),
         inv.taxableAmount || 0,
         gstAmt.toFixed(2),
         inv.discount || 0,
         inv.grandTotal || 0,
-        inv.totalProfit || 0,
+        invoiceProfitSummaries[invoiceIndex].costCoverageComplete ? (invoiceProfitSummaries[invoiceIndex].profit ?? '') : '',
         inv.khataDue || 0
       ];
       csv += row.join(",") + "\n";
@@ -429,8 +440,8 @@ export default function InvoicesHub({
   <div style="overflow: hidden;">
     <div class="summary-box">
       <div class="summary-row">
-        <span>Subtotal:</span>
-        <span style="font-family: monospace;">₹${Number(inv.taxableAmount || inv.subtotal || inv.grandTotal).toLocaleString('en-IN')}</span>
+        <span>Subtotal (before discount${!inv.isNonGst ? ', GST included' : ''}):</span>
+        <span style="font-family: monospace;">₹${getInvoiceSubtotalBeforeDiscount(inv).toLocaleString('en-IN')}</span>
       </div>
       ${inv.discount > 0 ? `
       <div class="summary-row" style="color: #047857;">
@@ -1469,9 +1480,13 @@ export default function InvoicesHub({
 
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem', fontSize: '0.82rem', textAlign: 'right' }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                    <span style={{ color: 'var(--text-muted)' }}>Subtotal:</span>
-                    <strong style={{ fontFamily: 'var(--font-mono)' }}>₹{Number(selectedViewInvoice.taxableAmount || selectedViewInvoice.subtotal || selectedViewInvoice.grandTotal).toLocaleString('en-IN')}</strong>
+                    <span style={{ color: 'var(--text-muted)' }}>Subtotal (before discount{!selectedViewInvoice.isNonGst ? ', GST included' : ''}):</span>
+                    <strong style={{ fontFamily: 'var(--font-mono)' }}>₹{getInvoiceSubtotalBeforeDiscount(selectedViewInvoice).toLocaleString('en-IN')}</strong>
                   </div>
+                  {!selectedViewInvoice.isNonGst && <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <span style={{ color: 'var(--text-muted)' }}>Taxable value after discount:</span>
+                    <strong style={{ fontFamily: 'var(--font-mono)' }}>₹{Number(selectedViewInvoice.taxableAmount ?? 0).toLocaleString('en-IN')}</strong>
+                  </div>}
                   {selectedViewInvoice.discount > 0 && (
                     <div style={{ display: 'flex', justifyContent: 'space-between', color: 'var(--status-green)' }}>
                       <span>Discount:</span>

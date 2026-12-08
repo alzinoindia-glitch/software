@@ -31,3 +31,22 @@ export const getSalePriceBreakdown = (unitPrice, quantity = 1, gstRate = 0, incl
   const gst = includesGst ? amount - taxable : amount * rate / 100;
   return { taxable: roundMoney(taxable), gst: roundMoney(gst), gross: roundMoney(includesGst ? amount : amount + gst) };
 };
+
+// Rule 32(5) second-hand goods margin basis: GST applies only to a positive
+// sale-minus-purchase margin when no input tax credit was claimed. The sale
+// amount is treated as GST-inclusive so GST is extracted from that margin.
+export const getSecondHandMarginBreakdown = (sellingPrice, purchasePrice, gstRate = 18) => {
+  const sale = Math.max(0, Number(sellingPrice) || 0);
+  const purchase = Math.max(0, Number(purchasePrice) || 0);
+  const marginGross = Math.max(0, sale - purchase);
+  const rate = Math.max(0, Number(gstRate) || 0);
+  const taxable = rate ? marginGross / (1 + rate / 100) : marginGross;
+  const gst = marginGross - taxable;
+  return {
+    taxable: roundMoney(taxable),
+    gst: roundMoney(gst),
+    gross: roundMoney(sale),
+    marginGross: roundMoney(marginGross),
+    profitAfterOutputGst: roundMoney(sale - purchase - gst)
+  };
+};

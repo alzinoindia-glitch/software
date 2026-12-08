@@ -1,4 +1,5 @@
 import { getSalePriceBreakdown } from './gstPricing.js';
+import { getInvoiceProfitSummary } from './profitAccounting.js';
 
 export const getInvoiceTransactions = (invoices = [], predicate = () => true) => invoices.flatMap((invoice) =>
   (invoice.returnTransactions || [])
@@ -9,6 +10,7 @@ export const getInvoiceTransactions = (invoices = [], predicate = () => true) =>
       customerName: invoice.customerName,
       paymentMode: invoice.paymentMode,
       isRefurbishedResale: invoice.isRefurbishedResale,
+      isUsedMobileMarginScheme: invoice.isUsedMobileMarginScheme,
       isRepairInvoice: invoice.isRepairInvoice,
       repairJobRef: invoice.repairJobRef,
     }))
@@ -22,11 +24,40 @@ export const sumRefunds = (invoices = [], predicate = () => true, methodPredicat
     .filter((entry) => methodPredicate(entry.refundMethod || ''))
     .reduce((sum, entry) => sum + Number(entry.refundAmount || 0), 0);
 
+// Recompute a return's original per-unit profit from the immutable source
+// invoice whenever its saved line snapshots include enough purchase data.
+// Legacy transaction snapshots remain a fallback when the source is incomplete.
+export const getReturnProfitBasis = (invoices = [], entry = {}) => {
+  const invoice = invoices.find(row => String(row.invoiceNo) === String(entry.invoiceNo));
+  const index = Number(entry.originalItemIndex);
+  const line = Number.isInteger(index) ? getInvoiceProfitSummary(invoice).lines[index] : null;
+  const quantity = Math.max(1, Number(line?.item?.qty) || Number(entry.quantity) || 1);
+  if (line) {
+    const savedTaxableValue = Number(line.item?.taxable);
+    return {
+      unitProfit: line.profit !== null && line.profit !== undefined ? line.profit / quantity : Number(entry.originalUnitProfit || 0),
+      unitCost: line.cost !== null && line.cost !== undefined ? line.cost / quantity : Number(entry.originalUnitTaxableCost ?? entry.originalUnitCost ?? 0),
+      unitRevenue: line.revenue / quantity,
+      unitTaxableValue: Number.isFinite(savedTaxableValue) ? savedTaxableValue / quantity : line.revenue / quantity
+    };
+  }
+  const fallbackRevenue = entry.originalUnitTaxablePaid !== undefined
+    ? Number(entry.originalUnitTaxablePaid || 0)
+    : getSalePriceBreakdown(Number(entry.originalUnitPaid || 0), 1, entry.originalGstRate || 0, entry.originalPriceIncludesGst !== false, !entry.originalIsNonGst).taxable;
+  return {
+    unitProfit: Number(entry.originalUnitProfit || 0),
+    unitCost: Number(entry.originalUnitTaxableCost ?? entry.originalUnitCost ?? 0),
+    unitRevenue: fallbackRevenue,
+    unitTaxableValue: Number(entry.originalUnitTaxablePaid ?? fallbackRevenue)
+  };
+};
+
 export const sumReturnProfitAdjustments = (invoices = [], predicate = () => true) =>
   getInvoiceReturns(invoices, predicate).reduce((sum, entry) => {
     const qty = Number(entry.quantity || 0);
-    const profit = Number(entry.originalUnitProfit || 0) * qty;
-    const cost = Number(entry.originalUnitTaxableCost ?? entry.originalUnitCost ?? 0) * qty;
+    const { unitProfit, unitCost } = getReturnProfitBasis(invoices, entry);
+    const profit = unitProfit * qty;
+    const cost = unitCost * qty;
     return sum + profit + (entry.restocked ? 0 : cost) - Number(entry.retainedTaxableAmount || 0);
   }, 0);
 
@@ -39,15 +70,8 @@ export const sumReplacementRevenueAdjustments = (invoices = [], predicate = () =
 export const sumReturnTaxableRevenueAdjustments = (invoices = [], predicate = () => true) =>
   getInvoiceReturns(invoices, predicate).reduce((sum, entry) => {
     const quantity = Math.max(0, Number(entry.quantity) || 0);
-    const taxableValue = entry.originalUnitTaxablePaid !== undefined
-      ? Number(entry.originalUnitTaxablePaid || 0) * quantity
-      : getSalePriceBreakdown(
-        Number(entry.originalUnitPaid ?? entry.returnValue ?? entry.refundAmount ?? 0) * (entry.originalUnitPaid !== undefined ? quantity : 1),
-        1,
-        entry.originalGstRate || 0,
-        entry.originalPriceIncludesGst !== false,
-        !entry.originalIsNonGst
-      ).taxable;
+    const { unitTaxableValue } = getReturnProfitBasis(invoices, entry);
+    const taxableValue = unitTaxableValue * quantity;
     return sum - taxableValue + Number(entry.retainedTaxableAmount || 0);
   }, 0);
 
@@ -72,7 +96,8 @@ export const sumReplacementProfitAdjustments = (invoices = [], predicate = () =>
     .reduce((sum, entry) => {
       const replacements = entry.replacements || (entry.replacement ? [entry.replacement] : []);
       const replacementProfit = replacements.reduce((rowSum, row) => rowSum + Number(row.unitProfit || 0) * Number(row.quantity || 0), 0);
-      return sum + replacementProfit - Number(entry.originalUnitProfit || 0) * Number(entry.quantity || 0) + Number(entry.retainedTaxableAmount || 0);
+      const { unitProfit } = getReturnProfitBasis(invoices, entry);
+      return sum + replacementProfit - unitProfit * Number(entry.quantity || 0) + Number(entry.retainedTaxableAmount || 0);
     }, 0);
 
 export const sumReplacementSettlement = (invoices = [], predicate = () => true, methodPredicate = () => true) =>

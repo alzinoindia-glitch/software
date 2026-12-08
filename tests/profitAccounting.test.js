@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { getInvoiceProfitSummary } from '../src/utils/profitAccounting.js';
+import { getSecondHandMarginBreakdown } from '../src/utils/gstPricing.js';
+import { getReturnProfitBasis, sumReturnProfitAdjustments } from '../src/utils/returnAccounting.js';
 
 test('calculates margin from GST-exclusive sale and supplier cost', () => {
   const summary = getInvoiceProfitSummary({
@@ -14,6 +16,7 @@ test('calculates margin from GST-exclusive sale and supplier cost', () => {
       buyPrice: 105,
       buyCostBase: 100,
       purchaseGstRate: 5,
+      inputTaxCreditClaimed: true,
       profitCostOfGoods: 100,
       profitCostPerUnit: 100
     }]
@@ -53,7 +56,8 @@ test('derives recoverable input GST from a supplier unit cost marked GST-inclusi
       gstAmount: 7.14,
       buyPrice: 105,
       purchaseGstRate: 5,
-      buyPriceIncludesGst: true
+      buyPriceIncludesGst: true,
+      inputTaxCreditClaimed: true
     }]
   });
 
@@ -105,4 +109,94 @@ test('keeps unknown profit unknown when neither a cost nor a saved profit exists
 
   assert.equal(summary.profit, null);
   assert.equal(summary.marginPct, null);
+});
+
+test('recalculates a GST invoice from taxable sales and recoverable purchase GST without mutation', () => {
+  const invoice = {
+    totalProfit: 5432.21,
+    items: [{
+      qty: 1,
+      total: 22250,
+      taxable: 18855.93,
+      gstAmount: 3394.07,
+      costOfGoods: 19845,
+      purchaseGstRate: 18,
+      buyPriceIncludesGst: true,
+      inputTaxCreditClaimed: true
+    }]
+  };
+  const savedInvoice = structuredClone(invoice);
+  const summary = getInvoiceProfitSummary(invoice);
+
+  assert.equal(summary.revenue, 18855.93);
+  assert.equal(summary.cost, 16817.8);
+  assert.equal(summary.profit, 2038.13);
+  assert.deepEqual(invoice, savedInvoice, 'historical invoice object is not modified');
+});
+
+test('does not strip stale GST fields from a non-GST estimate', () => {
+  const summary = getInvoiceProfitSummary({
+    isNonGst: true,
+    items: [{ qty: 1, total: 22250, taxable: 18855.93, gstAmount: 3394.07, costOfGoods: 19845 }]
+  });
+
+  assert.equal(summary.profit, 2405);
+  assert.equal(summary.revenue, 22250);
+  assert.equal(summary.lines[0].gst, 0);
+});
+
+test('keeps purchase GST in profit cost unless the purchase snapshot says ITC was claimed', () => {
+  const summary = getInvoiceProfitSummary({
+    items: [{ qty: 1, total: 22250, taxable: 18855.93, gstAmount: 3394.07, costOfGoods: 19845, purchaseGstRate: 18 }]
+  });
+
+  assert.equal(summary.cost, 19845);
+  assert.equal(summary.profit, -989.07);
+});
+
+test('applies GST only to positive margin for an explicitly eligible second-hand sale', () => {
+  const margin = getSecondHandMarginBreakdown(22250, 19845, 18);
+  const summary = getInvoiceProfitSummary({
+    isUsedMobileMarginScheme: true,
+    totalProfit: 5432.21,
+    items: [{
+      qty: 1,
+      total: margin.gross,
+      taxable: margin.taxable,
+      gstAmount: margin.gst,
+      costOfGoods: 19845,
+      profitCostOfGoods: 19845
+    }]
+  });
+
+  assert.equal(margin.marginGross, 2405);
+  assert.equal(margin.taxable + margin.gst, 2405);
+  assert.equal(summary.profit, margin.profitAfterOutputGst);
+  assert.equal(summary.revenue, 22250 - margin.gst);
+  assert.equal(getSecondHandMarginBreakdown(19000, 19845, 18).gst, 0);
+});
+
+test('applies refurbished sale discount before eligible margin GST and profit', () => {
+  const saleAfterDiscount = 22000;
+  const margin = getSecondHandMarginBreakdown(saleAfterDiscount, 19845, 18);
+  const summary = getInvoiceProfitSummary({
+    isUsedMobileMarginScheme: true,
+    discount: 250,
+    discountIncludedInTaxBreakdown: true,
+    items: [{ qty: 1, rate: 22250, total: saleAfterDiscount, taxable: margin.taxable, gstAmount: margin.gst, costOfGoods: 19845 }]
+  });
+
+  assert.equal(summary.grossRevenue, saleAfterDiscount);
+  assert.equal(summary.profit, margin.profitAfterOutputGst);
+});
+
+test('recalculates old return profit adjustments from the source invoice snapshot', () => {
+  const invoice = {
+    invoiceNo: 'ALZ-EST-0336',
+    items: [{ qty: 1, total: 22250, taxable: 18855.93, gstAmount: 3394.07, costOfGoods: 19845, purchaseGstRate: 18, buyPriceIncludesGst: true, inputTaxCreditClaimed: true }],
+    returnTransactions: [{ type: 'refund', status: 'completed', originalItemIndex: 0, quantity: 1, originalUnitProfit: 5432.21, originalUnitTaxableCost: 16817.8, restocked: true }]
+  };
+
+  assert.equal(getReturnProfitBasis([invoice], { invoiceNo: invoice.invoiceNo, originalItemIndex: 0, quantity: 1 }).unitProfit, 2038.13);
+  assert.equal(sumReturnProfitAdjustments([invoice]), 2038.13);
 });

@@ -132,7 +132,9 @@ async function issueSupabaseSession(userId: string, organizationId: string, port
     throw sessionError || new Error('Supabase did not return a valid staff session.');
   }
   return {
+    session: sessionData.session,
     accessToken: sessionData.session.access_token,
+    refreshToken: sessionData.session.refresh_token,
     expiresAt: sessionData.session.expires_at,
     portal
   };

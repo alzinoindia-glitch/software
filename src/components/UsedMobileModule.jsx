@@ -1,6 +1,7 @@
 import { getLocalDateString } from '../utils/dateUtils';
 import { getNextInvoiceNumber } from '../utils/invoiceNumbering';
-import { getPurchaseCostBreakdown, getSalePriceBreakdown } from '../utils/gstPricing';
+import { getPurchaseCostBreakdown, getSalePriceBreakdown, getSecondHandMarginBreakdown } from '../utils/gstPricing';
+import { getInvoiceProfitSummary } from '../utils/profitAccounting';
 import React, { useState, useMemo } from 'react';
 import { 
   Smartphone, 
@@ -100,7 +101,7 @@ export default function UsedMobileModule({
   const [buyerAddress, setBuyerAddress] = useState('Bodhan, Telangana');
   const [buyerGstin, setBuyerGstin] = useState('');
   const [refurbWarranty, setRefurbWarranty] = useState('15 Days ALZINO Testing Warranty');
-  const [resellBillingType, setResellBillingType] = useState('non-gst'); // 'non-gst' (Margin scheme) or 'gst'
+  const [resellBillingType, setResellBillingType] = useState('gst');
   const [resellPaymentMode, setResellPaymentMode] = useState('Cash');
   const [resellDiscount, setResellDiscount] = useState(0);
   const [selectedAccessories, setSelectedAccessories] = useState([
@@ -395,7 +396,7 @@ export default function UsedMobileModule({
     setBuyerAddress('Bodhan, Telangana');
     setBuyerGstin('');
     setRefurbWarranty(device.warranty || '15 Days ALZINO Testing Warranty');
-    setResellBillingType('non-gst');
+    setResellBillingType('gst');
     setResellPaymentMode('Cash');
     setBillModalOpen(true);
   };
@@ -422,6 +423,12 @@ export default function UsedMobileModule({
     }
 
     const isNonGst = resellBillingType === 'non-gst';
+    const isMarginScheme = resellBillingType === 'margin-scheme';
+    const inputTaxCreditClaimed = selectedDevice.inputTaxCreditClaimed === true;
+    if (isMarginScheme && inputTaxCreditClaimed) {
+      alert('This handset is marked with input tax credit claimed. Confirm eligibility with your CA before using the second-hand margin scheme.');
+      return;
+    }
     const prefix = isNonGst ? 'ALZ-REF' : 'ALZ-INV';
     const invoiceNo = getNextInvoiceNumber(invoices, prefix, 100);
     const today = getLocalDateString();
@@ -432,8 +439,15 @@ export default function UsedMobileModule({
       ? Number(selectedDevice.buyCostBase) || 0
       : getPurchaseCostBreakdown(deviceCost, purchaseGstRate, selectedDevice.buyPriceIncludesGst !== false).taxable;
     const saleGstRate = Number(selectedDevice.gstRate || 18) || 18;
-    const saleBreakdown = getSalePriceBreakdown(grandTotalPrice, 1, saleGstRate, true, !isNonGst);
-    const marginProfit = Math.round((saleBreakdown.taxable - (isNonGst ? deviceCost : deviceTaxableCost)) * 100) / 100;
+    const deviceGrossCost = selectedDevice.buyPriceIncludesGst === false
+      ? getPurchaseCostBreakdown(deviceCost, purchaseGstRate, false).gross
+      : deviceCost;
+    const saleBreakdown = isMarginScheme
+      ? getSecondHandMarginBreakdown(grandTotalPrice, deviceGrossCost, saleGstRate)
+      : getSalePriceBreakdown(grandTotalPrice, 1, saleGstRate, true, !isNonGst);
+    const marginProfit = Math.round((isMarginScheme
+      ? saleBreakdown.profitAfterOutputGst
+      : saleBreakdown.taxable - (isNonGst ? deviceGrossCost : deviceTaxableCost)) * 100) / 100;
     const primaryImei = selectedDevice.imeis && selectedDevice.imeis.length > 0 
       ? selectedDevice.imeis 
       : [selectedDevice.barcode || ''];
@@ -443,8 +457,10 @@ export default function UsedMobileModule({
       invoiceNo,
       date: today,
       isNonGst,
+      isUsedMobileMarginScheme: isMarginScheme,
+      subtotalBeforeDiscount: finalPrice,
       isRefurbishedResale: true,
-      invoiceType: isNonGst ? 'Refurbished Device Cash Memo' : 'GST Tax Invoice (Refurbished)',
+      invoiceType: isMarginScheme ? 'GST Tax Invoice (Second-Hand Margin Scheme)' : isNonGst ? 'Refurbished Device Cash Memo' : 'GST Tax Invoice (Refurbished)',
       customerName: buyerName.trim(),
       customerPhone: buyerPhone.trim(),
       customerAddress: buyerAddress.trim() || 'Bodhan, Telangana',
@@ -461,15 +477,18 @@ export default function UsedMobileModule({
           rate: finalPrice,
           priceIncludesGst: true,
           buyPrice: deviceCost,
+          costOfGoods: deviceGrossCost,
           buyCostBase: deviceTaxableCost,
           purchaseGstRate,
           buyPriceIncludesGst: selectedDevice.buyPriceIncludesGst !== false,
-          profitCostPerUnit: isNonGst ? deviceCost : deviceTaxableCost,
-          profitCostOfGoods: isNonGst ? deviceCost : deviceTaxableCost,
+          inputTaxCreditClaimed,
+          isUsedMobileMarginScheme: isMarginScheme,
+          profitCostPerUnit: isMarginScheme || !inputTaxCreditClaimed ? deviceGrossCost : deviceTaxableCost,
+          profitCostOfGoods: isMarginScheme || !inputTaxCreditClaimed ? deviceGrossCost : deviceTaxableCost,
           gstRate: isNonGst ? 0 : saleGstRate,
           taxable: saleBreakdown.taxable,
           gstAmount: saleBreakdown.gst,
-          total: finalPrice,
+          total: grandTotalPrice,
           profit: marginProfit,
           condition: selectedDevice.condition || 'Tested & Certified',
           warranty: refurbWarranty,
@@ -599,8 +618,10 @@ export default function UsedMobileModule({
   const totalStockBuyCost = inStockMobiles.reduce((sum, item) => sum + (Number(item.buyPrice) || 0), 0);
   const totalStockSellValue = inStockMobiles.reduce((sum, item) => sum + (Number(item.sellPrice) || 0), 0);
   const totalProjectedProfit = totalStockSellValue - totalStockBuyCost;
-  const totalRefurbRevenue = refurbishedInvoices.reduce((sum, inv) => sum + (Number(inv.grandTotal) || 0), 0);
-  const totalRefurbProfit = refurbishedInvoices.reduce((sum, inv) => sum + (Number(inv.totalProfit) || 0), 0);
+  const refurbishedProfitSummaries = refurbishedInvoices.map(inv => getInvoiceProfitSummary(inv));
+  const totalRefurbRevenue = refurbishedProfitSummaries.reduce((sum, summary) => sum + summary.revenue, 0);
+  const totalRefurbProfit = refurbishedProfitSummaries.reduce((sum, summary) => sum + (summary.costCoverageComplete ? (summary.profit ?? 0) : 0), 0);
+  const refurbBillsMissingCost = refurbishedProfitSummaries.filter(summary => !summary.costCoverageComplete).length;
 
   return (
     <div style={{ padding: '1.25rem', display: 'flex', flexDirection: 'column', gap: '1rem' }}>
@@ -775,13 +796,14 @@ export default function UsedMobileModule({
 
         <div className="stat-card" style={{ padding: '0.85rem 1rem' }}>
           <div style={{ fontSize: '0.72rem', color: 'var(--text-secondary)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
-            Refurbished Sales Revenue
+            Refurbished Net Sales (before GST)
           </div>
           <div style={{ fontSize: '1.4rem', fontWeight: 800, fontFamily: 'var(--font-heading)', color: 'var(--text-primary)', marginTop: '0.2rem' }}>
             ₹{totalRefurbRevenue.toLocaleString()}
           </div>
           <div style={{ fontSize: '0.72rem', color: 'var(--status-green)', fontWeight: 600, marginTop: '0.2rem' }}>
-            Realized Net Profit: +₹{totalRefurbProfit.toLocaleString()}
+            Realized Profit: {totalRefurbProfit < 0 ? '-₹' : '+₹'}{Math.abs(totalRefurbProfit).toLocaleString('en-IN', { maximumFractionDigits: 2 })}
+            {refurbBillsMissingCost > 0 && <span style={{ color: 'var(--status-red)' }}> · {refurbBillsMissingCost} bill(s) missing cost</span>}
           </div>
         </div>
 
@@ -1704,7 +1726,8 @@ export default function UsedMobileModule({
                   </tr>
                 </thead>
                 <tbody>
-                  {refurbishedInvoices.map((inv) => {
+                {refurbishedInvoices.map((inv, invoiceIndex) => {
+                  const profitSummary = refurbishedProfitSummaries[invoiceIndex];
                     const item = inv.items && inv.items[0];
                     const imei = (item && item.imeis && item.imeis.join(', ')) || '—';
 
@@ -1756,7 +1779,9 @@ export default function UsedMobileModule({
                         </td>
 
                         <td style={{ padding: '0.75rem 0.5rem', textAlign: 'right', fontWeight: 700, fontFamily: 'var(--font-mono)', color: 'var(--status-green)' }}>
-                          +₹{(inv.totalProfit || 0).toLocaleString()}
+                          {profitSummary.costCoverageComplete
+                            ? `${(profitSummary.profit ?? 0) >= 0 ? '+' : '-'}₹${Math.abs(profitSummary.profit ?? 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`
+                            : 'Cost data incomplete'}
                         </td>
 
                         <td style={{ padding: '0.75rem 0.5rem', textAlign: 'center' }}>
@@ -2030,10 +2055,19 @@ export default function UsedMobileModule({
                   const currentBuy = Number(selectedDevice.buyPrice) || 0;
                   const isNonGstSale = resellBillingType === 'non-gst';
                   const saleRate = Number(selectedDevice.gstRate || 18) || 18;
-                  const taxableSale = getSalePriceBreakdown(netPayable, 1, saleRate, true, !isNonGstSale).taxable;
+                  const isMarginScheme = resellBillingType === 'margin-scheme';
+                  const grossBuy = selectedDevice.buyPriceIncludesGst === false
+                    ? getPurchaseCostBreakdown(currentBuy, selectedDevice.purchaseGstRate ?? selectedDevice.gstRate ?? 0, false).gross
+                    : currentBuy;
+                  const saleBreakdown = isMarginScheme
+                    ? getSecondHandMarginBreakdown(netPayable, grossBuy, saleRate)
+                    : getSalePriceBreakdown(netPayable, 1, saleRate, true, !isNonGstSale);
+                  const taxableSale = saleBreakdown.taxable;
                   const taxableCost = Number(selectedDevice.buyCostBase ?? getPurchaseCostBreakdown(currentBuy, selectedDevice.purchaseGstRate ?? selectedDevice.gstRate ?? 0, selectedDevice.buyPriceIncludesGst !== false).taxable);
-                  const profit = taxableSale - (isNonGstSale ? currentBuy : taxableCost);
-                  const marginPct = taxableSale ? Math.round((profit / taxableSale) * 100) : 0;
+                  const profit = isMarginScheme
+                    ? saleBreakdown.profitAfterOutputGst
+                    : taxableSale - (isNonGstSale ? grossBuy : taxableCost);
+                  const marginPct = taxableSale ? Math.round((profit / (isMarginScheme ? (netPayable - saleBreakdown.gst) : taxableSale)) * 100) : 0;
 
                   return (
                     <div>
@@ -2064,7 +2098,9 @@ export default function UsedMobileModule({
                   );
                 })()}
                 <div style={{ fontSize: '0.68rem', color: 'var(--text-muted)' }}>
-                  Reflected in ALZINO Analytics Profit
+                  {resellBillingType === 'margin-scheme'
+                    ? `Margin scheme: GST only on positive margin; use only when eligible and no purchase ITC was claimed.`
+                    : 'Reflected in ALZINO Analytics Profit'}
                 </div>
               </div>
             </div>
@@ -2166,8 +2202,9 @@ export default function UsedMobileModule({
                   onChange={(e) => setResellBillingType(e.target.value)}
                   className="input-field"
                 >
-                  <option value="non-gst">Second-Hand Cash Memo (Margin Scheme)</option>
-                  <option value="gst">GST Tax Invoice (18% with HSN 851712)</option>
+                  <option value="margin-scheme">GST Tax Invoice (Eligible Second-Hand Margin Scheme)</option>
+                  <option value="gst">GST Tax Invoice ({Number(selectedDevice?.gstRate || 18)}% with HSN {selectedDevice?.hsn || '851712'})</option>
+                  <option value="non-gst">Non-GST Cash Memo</option>
                 </select>
 
                 <label style={{ fontSize: '0.74rem', fontWeight: 600, display: 'block', marginTop: '0.45rem', marginBottom: '0.25rem' }}>

@@ -1,7 +1,8 @@
 import { getLocalDateString } from '../utils/dateUtils';
 import { getInvoiceProfitSummary } from '../utils/profitAccounting';
+import { getInvoiceTaxableAmount, getItemTaxableAmount, splitGstr1Invoices } from '../utils/gstr1Accounting';
 import React, { useState, useMemo } from 'react';
-import { getInvoiceReturns, getInvoiceTransactions, isDateInReportRange, sumRefunds, sumReturnProfitAdjustments, sumReplacementRevenueAdjustments, sumReplacementProfitAdjustments, sumReplacementSettlement, sumPendingRefundLiabilities, sumReturnTaxableRevenueAdjustments, sumReplacementTaxableRevenueAdjustments } from '../utils/returnAccounting';
+import { getInvoiceReturns, getInvoiceTransactions, getReturnProfitBasis, isDateInReportRange, sumRefunds, sumReturnProfitAdjustments, sumReplacementRevenueAdjustments, sumReplacementProfitAdjustments, sumReplacementSettlement, sumPendingRefundLiabilities, sumReturnTaxableRevenueAdjustments, sumReplacementTaxableRevenueAdjustments } from '../utils/returnAccounting';
 import { 
   TrendingUp, 
   IndianRupee, 
@@ -239,14 +240,14 @@ export default function AnalyticsReports({
       const key = entry.originalProductName?.trim() || 'Returned Product';
       const qty = Number(entry.quantity || 0);
       const returnedAmount = Number(entry.refundAmount || 0);
-      const unitBuy = Number(entry.originalUnitTaxableCost ?? entry.originalUnitCost ?? 0);
+      const { unitProfit: originalUnitProfit, unitCost: unitBuy, unitRevenue: originalUnitRevenue } = getReturnProfitBasis(invoices, entry);
       const retainedTaxable = Number(entry.retainedTaxableAmount || 0);
-      const profitAdjustment = Number(entry.originalUnitProfit || 0) * qty + (entry.restocked ? 0 : unitBuy * qty) - retainedTaxable;
+      const profitAdjustment = originalUnitProfit * qty + (entry.restocked ? 0 : unitBuy * qty) - retainedTaxable;
       const invMatch = inventory.find((invIt) => String(invIt.id) === String(entry.originalProductId) || invIt.name?.toLowerCase() === key.toLowerCase());
       const category = entry.originalCategory || invMatch?.category || 'Mobile Accessories';
       if (!map[key]) map[key] = { name: key, category, brand: invMatch?.brand || 'ALZINO', unitsSold: 0, unitMrp: invMatch?.mrp || 0, totalMrp: 0, unitBuy, totalBuyCost: 0, totalRevenue: 0, totalGrossRevenue: 0, totalProfit: 0, profitCoverageComplete: true, avgSellPrice: 0 };
       map[key].unitsSold -= qty;
-      map[key].totalRevenue -= Number(entry.originalUnitTaxablePaid ?? returnedAmount / Math.max(1, qty)) * qty;
+      map[key].totalRevenue -= originalUnitRevenue * qty;
       map[key].totalRevenue += retainedTaxable;
       map[key].totalGrossRevenue -= Number(entry.originalUnitPaid ?? returnedAmount / Math.max(1, qty)) * qty;
       map[key].totalGrossRevenue += Number(entry.allowanceReduction || 0);
@@ -257,14 +258,15 @@ export default function AnalyticsReports({
       const qty = Number(entry.quantity || 0);
       const originalName = entry.originalProductName?.trim() || 'Returned Product';
       const originalMatch = inventory.find((invIt) => String(invIt.id) === String(entry.originalProductId) || invIt.name?.toLowerCase() === originalName.toLowerCase());
-      const original = map[originalName] || (map[originalName] = { name: originalName, category: entry.originalCategory || originalMatch?.category || 'Mobile Accessories', brand: originalMatch?.brand || 'ALZINO', unitsSold: 0, unitMrp: originalMatch?.mrp || 0, totalMrp: 0, unitBuy: Number(entry.originalUnitTaxableCost ?? entry.originalUnitCost ?? 0), totalBuyCost: 0, totalRevenue: 0, totalGrossRevenue: 0, totalProfit: 0, profitCoverageComplete: true, avgSellPrice: 0 });
+      const { unitProfit: originalUnitProfit, unitCost: originalUnitCost, unitRevenue: originalUnitRevenue } = getReturnProfitBasis(invoices, entry);
+      const original = map[originalName] || (map[originalName] = { name: originalName, category: entry.originalCategory || originalMatch?.category || 'Mobile Accessories', brand: originalMatch?.brand || 'ALZINO', unitsSold: 0, unitMrp: originalMatch?.mrp || 0, totalMrp: 0, unitBuy: originalUnitCost, totalBuyCost: 0, totalRevenue: 0, totalGrossRevenue: 0, totalProfit: 0, profitCoverageComplete: true, avgSellPrice: 0 });
       original.unitsSold -= qty;
-      original.totalRevenue -= Number(entry.originalUnitTaxablePaid ?? entry.originalUnitPaid ?? 0) * qty;
+      original.totalRevenue -= originalUnitRevenue * qty;
       original.totalRevenue += Number(entry.retainedTaxableAmount || 0);
       original.totalGrossRevenue -= Number(entry.originalUnitPaid || 0) * qty;
       original.totalGrossRevenue += Number(entry.allowanceReduction || 0);
-      original.totalProfit -= Number(entry.originalUnitProfit || 0) * qty - Number(entry.retainedTaxableAmount || 0);
-      if (entry.restocked) original.totalBuyCost -= Number(entry.originalUnitTaxableCost ?? entry.originalUnitCost ?? 0) * qty;
+      original.totalProfit -= originalUnitProfit * qty - Number(entry.retainedTaxableAmount || 0);
+      if (entry.restocked) original.totalBuyCost -= originalUnitCost * qty;
 
       (entry.replacements || (entry.replacement ? [entry.replacement] : [])).forEach((replacementLine) => {
         const replacementName = replacementLine.productName?.trim() || 'Replacement Product';
@@ -286,7 +288,7 @@ export default function AnalyticsReports({
       p.discountFromMrp = p.totalMrp > p.totalGrossRevenue ? Math.round(((p.totalMrp - p.totalGrossRevenue) / p.totalMrp) * 100) : 0;
       return p;
     });
-  }, [filteredInvoices, inventory, selectedReturnEntries, selectedTransactionEntries]);
+  }, [filteredInvoices, inventory, invoices, selectedReturnEntries, selectedTransactionEntries]);
 
   // Aggregate Category Level Stats
   const categoryStats = useMemo(() => {
@@ -385,22 +387,29 @@ export default function AnalyticsReports({
   // =========================================================================
   // GSTR-1 TAX DATA CALCULATIONS (B2B, B2C, HSN SUMMARY)
   // =========================================================================
-  const b2bInvoices = useMemo(() => {
-    return filteredInvoices.filter(inv => 
-      !inv.isNonGst && inv.customerGstin && inv.customerGstin.trim().length >= 10
-    );
-  }, [filteredInvoices]);
+  const gstr1InvoiceBuckets = useMemo(() => splitGstr1Invoices(filteredInvoices), [filteredInvoices]);
+  const { gstInvoices, b2bInvoices, b2cInvoices, nonGstInvoices } = gstr1InvoiceBuckets;
+  const selectedGstr1Returns = selectedReturnEntries.flatMap(entry => {
+    const invoice = invoices.find(row => String(row.invoiceNo) === String(entry.invoiceNo));
+    if (!invoice || !gstInvoices.includes(invoice)) return [];
+    const quantity = Math.max(0, Number(entry.quantity) || 0);
+    const basis = getReturnProfitBasis(invoices, entry);
+    return [{
+      ...entry,
+      originalInvoice: invoice,
+      taxableReduction: Math.max(0, basis.unitTaxableValue * quantity - Number(entry.retainedTaxableAmount || 0))
+    }];
+  });
+  const nonGstReviewTotal = nonGstInvoices.reduce((sum, invoice) => sum + Math.max(0, Number(invoice.grandTotal) || 0), 0);
+  const nonGstReviewDiscount = nonGstInvoices.reduce((sum, invoice) => sum + Math.max(0, Number(invoice.discount) || 0), 0);
+  const returnTaxableReviewTotal = selectedGstr1Returns.reduce((sum, entry) => sum + entry.taxableReduction, 0);
 
-  const b2cInvoices = useMemo(() => {
-    return filteredInvoices.filter(inv => !b2bInvoices.includes(inv));
-  }, [filteredInvoices, b2bInvoices]);
-
-  const b2bTaxableTotal = b2bInvoices.reduce((s, inv) => s + (Number(inv.taxableAmount) || Number(inv.subtotal) || 0), 0);
+  const b2bTaxableTotal = b2bInvoices.reduce((s, inv) => s + getInvoiceTaxableAmount(inv), 0);
   const b2bCgstTotal = b2bInvoices.reduce((s, inv) => s + (Number(inv.cgstTotal) || 0), 0);
   const b2bSgstTotal = b2bInvoices.reduce((s, inv) => s + (Number(inv.sgstTotal) || 0), 0);
   const b2bGrandTotal = b2bInvoices.reduce((s, inv) => s + (Number(inv.grandTotal) || 0), 0);
 
-  const b2cTaxableTotal = b2cInvoices.reduce((s, inv) => s + (Number(inv.taxableAmount) || Number(inv.subtotal) || 0), 0);
+  const b2cTaxableTotal = b2cInvoices.reduce((s, inv) => s + getInvoiceTaxableAmount(inv), 0);
   const b2cCgstTotal = b2cInvoices.reduce((s, inv) => s + (Number(inv.cgstTotal) || 0), 0);
   const b2cSgstTotal = b2cInvoices.reduce((s, inv) => s + (Number(inv.sgstTotal) || 0), 0);
   const b2cGrandTotal = b2cInvoices.reduce((s, inv) => s + (Number(inv.grandTotal) || 0), 0);
@@ -410,7 +419,7 @@ export default function AnalyticsReports({
   // HSN Summary Aggregation
   const hsnSummaryList = useMemo(() => {
     const map = {};
-    filteredInvoices.forEach(inv => {
+    gstInvoices.forEach(inv => {
       (inv.items || []).forEach(it => {
         const hsn = it.hsn || '851712';
         if (!map[hsn]) {
@@ -426,9 +435,15 @@ export default function AnalyticsReports({
           };
         }
         const itQty = Number(it.qty) || 1;
-        const itTaxable = Number(it.taxable) || Number(it.total) || 0;
-        const itRate = Number(it.gstRate) || (inv.isNonGst ? 0 : 18);
-        const itTax = inv.isNonGst ? 0 : Math.round((itTaxable * itRate) / 100);
+        const itTaxable = getItemTaxableAmount(it);
+        const itRate = it.gstRate !== undefined && it.gstRate !== null && it.gstRate !== ''
+          ? Math.max(0, Number(it.gstRate) || 0)
+          : 18;
+        const itTax = it.isGst === false || itRate === 0
+          ? 0
+          : (it.gstAmount !== undefined && it.gstAmount !== null && it.gstAmount !== ''
+            ? Math.max(0, Number(it.gstAmount) || 0)
+            : Math.round((itTaxable * itRate) / 100));
 
         map[hsn].qty += itQty;
         map[hsn].taxable += itTaxable;
@@ -438,24 +453,30 @@ export default function AnalyticsReports({
       });
     });
     return Object.values(map);
-  }, [filteredInvoices]);
+  }, [gstInvoices]);
 
   // Export GSTR-1 to CSV (CA Ready Format)
   const handleExportGstr1CSV = () => {
-    let csv = "data:text/csv;charset=utf-8,";
-    csv += "Section,Invoice Number,Invoice Date,Customer Name,Customer GSTIN,Place of Supply,Reverse Charge,Taxable Value,CGST Amount,SGST Amount,IGST Amount,Total Invoice Value\n";
+    let csv = '';
+    const csvField = value => `"${String(value ?? '').replace(/"/g, '""')}"`;
+    csv += "Section,Invoice Number,Invoice Date,Customer Name,Customer GSTIN,Place of Supply,Reverse Charge,Taxable Value,Discount,CGST Amount,SGST Amount,IGST Amount,Total Invoice Value\n";
 
     b2bInvoices.forEach(inv => {
-      const taxable = Number(inv.taxableAmount) || Number(inv.subtotal) || 0;
-      csv += `"B2B","${inv.invoiceNo}","${inv.date}","${inv.customerName || 'B2B Client'}","${inv.customerGstin}","36-Telangana","N",${taxable},${inv.cgstTotal || 0},${inv.sgstTotal || 0},0,${inv.grandTotal}\n`;
+      csv += `"B2B",${csvField(inv.invoiceNo)},${csvField(inv.date)},${csvField(inv.customerName || 'B2B Client')},${csvField(inv.customerGstin)},"36-Telangana","N",${getInvoiceTaxableAmount(inv)},${Number(inv.discount) || 0},${Number(inv.cgstTotal) || 0},${Number(inv.sgstTotal) || 0},${Number(inv.igstTotal) || 0},${Number(inv.grandTotal) || 0}\n`;
     });
 
     b2cInvoices.forEach(inv => {
-      const taxable = Number(inv.taxableAmount) || Number(inv.subtotal) || 0;
-      csv += `"B2C Small","${inv.invoiceNo}","${inv.date}","${inv.customerName || 'Retail Customer'}","URP","36-Telangana","N",${taxable},${inv.cgstTotal || 0},${inv.sgstTotal || 0},0,${inv.grandTotal}\n`;
+      csv += `"B2C Small",${csvField(inv.invoiceNo)},${csvField(inv.date)},${csvField(inv.customerName || 'Retail Customer')},"URP","36-Telangana","N",${getInvoiceTaxableAmount(inv)},${Number(inv.discount) || 0},${Number(inv.cgstTotal) || 0},${Number(inv.sgstTotal) || 0},${Number(inv.igstTotal) || 0},${Number(inv.grandTotal) || 0}\n`;
     });
 
-    const encoded = encodeURI(csv);
+    nonGstInvoices.forEach(inv => {
+      csv += `"Non-GST review",${csvField(inv.invoiceNo)},${csvField(inv.date)},${csvField(inv.customerName || 'Customer')},${csvField(inv.customerGstin)},"CA classification required","N",0,${Number(inv.discount) || 0},0,0,0,${Number(inv.grandTotal) || 0}\n`;
+    });
+    selectedGstr1Returns.forEach(entry => {
+      csv += `"Return / credit-note review",${csvField(entry.invoiceNo)},${csvField(entry.date)},${csvField(entry.customerName || entry.originalInvoice.customerName || 'Customer')},${csvField(entry.originalInvoice.customerGstin)},"Reconcile to issued credit note","N",-${entry.taxableReduction},0,0,0,0,-${Number(entry.refundAmount) || 0}\n`;
+    });
+
+    const encoded = `data:text/csv;charset=utf-8,${encodeURIComponent(csv)}`;
     const link = document.createElement("a");
     link.setAttribute("href", encoded);
     link.setAttribute("download", `ALZINO_GSTR1_Report_${todayStr}.csv`);
@@ -470,7 +491,7 @@ export default function AnalyticsReports({
     csv += "Product Name,Category,Brand,Units Sold,Unit MRP,Avg Selling Price,Buy Cost,Unit Profit,Total Profit,Margin %,MRP Discount %\n";
 
     productAnalytics.forEach(p => {
-      const unitProfit = p.avgTaxableSellPrice - p.unitBuy;
+      const unitProfit = p.unitsSold > 0 ? p.totalProfit / p.unitsSold : '';
       const row = [
         `"${p.name.replace(/"/g, '""')}"`,
         `"${p.category}"`,
@@ -534,7 +555,7 @@ export default function AnalyticsReports({
               style={{ padding: '0.38rem 0.85rem', fontSize: '0.78rem', display: 'flex', alignItems: 'center', gap: '0.35rem' }}
             >
               <Download size={14} />
-              <span>Export GSTR-1 CSV (CA Format)</span>
+              <span>Download GSTR-1 audit CSV</span>
             </button>
           ) : (
             <button
@@ -760,15 +781,17 @@ export default function AnalyticsReports({
 
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', marginTop: '0.2rem' }}>
                 <div style={{ fontSize: '0.72rem', color: 'var(--text-secondary)' }}>Profit:</div>
-                <div style={{ fontWeight: 800, fontFamily: 'var(--font-mono)', color: 'var(--status-green)', fontSize: '0.92rem' }}>
-                  +₹{cat.profit.toLocaleString()}
+                <div style={{ fontWeight: 800, fontFamily: 'var(--font-mono)', color: cat.costCoverageComplete ? (cat.profit >= 0 ? 'var(--status-green)' : 'var(--status-red)') : 'var(--status-red)', fontSize: '0.92rem' }}>
+                  {cat.costCoverageComplete
+                    ? `${cat.profit >= 0 ? '+' : '-'}₹${Math.abs(cat.profit).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`
+                    : 'Incomplete · cost missing'}
                 </div>
               </div>
 
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '0.35rem', paddingTop: '0.35rem', borderTop: '1px dashed var(--border-color)' }}>
                 <span style={{ fontSize: '0.68rem', color: 'var(--text-muted)' }}>Margin %:</span>
                 <span style={{ fontSize: '0.74rem', fontWeight: 700, color: 'var(--accent-primary)', fontFamily: 'var(--font-mono)' }}>
-                  {cat.marginPct}%
+                  {cat.marginPct === null ? '—' : `${cat.marginPct}%`}
                 </span>
               </div>
             </div>
@@ -999,11 +1022,13 @@ export default function AnalyticsReports({
       {/* Top GST Summary Ribbon */}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '1rem' }}>
         <div className="illoca-card" style={{ padding: '1rem', borderLeft: '4px solid var(--accent-primary)' }}>
-          <div style={{ fontSize: '0.72rem', color: 'var(--text-secondary)', fontWeight: 700 }}>TOTAL TAXABLE VALUE</div>
+          <div style={{ fontSize: '0.72rem', color: 'var(--text-secondary)', fontWeight: 700 }}>TAXABLE SALES BEFORE RETURN REVIEW</div>
           <div style={{ fontSize: '1.45rem', fontWeight: 900, marginTop: '0.25rem' }}>
             ₹{(b2bTaxableTotal + b2cTaxableTotal).toLocaleString()}
           </div>
-          <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>Net value subject to GST</div>
+          <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>
+            Non-GST bills excluded{selectedGstr1Returns.length ? ` · return taxable basis ₹${returnTaxableReviewTotal.toLocaleString('en-IN')} shown separately` : ''}
+          </div>
         </div>
 
         <div className="illoca-card" style={{ padding: '1rem', borderLeft: '4px solid var(--status-green)' }}>
@@ -1011,7 +1036,7 @@ export default function AnalyticsReports({
           <div style={{ fontSize: '1.45rem', fontWeight: 900, color: 'var(--status-green)', marginTop: '0.25rem' }}>
             ₹{(b2bCgstTotal + b2cCgstTotal).toLocaleString()}
           </div>
-          <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>9% Rate on eligible items</div>
+          <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>Saved invoice tax amounts</div>
         </div>
 
         <div className="illoca-card" style={{ padding: '1rem', borderLeft: '4px solid var(--status-green)' }}>
@@ -1019,7 +1044,7 @@ export default function AnalyticsReports({
           <div style={{ fontSize: '1.45rem', fontWeight: 900, color: 'var(--status-green)', marginTop: '0.25rem' }}>
             ₹{(b2bSgstTotal + b2cSgstTotal).toLocaleString()}
           </div>
-          <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>9% State Tax</div>
+          <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>Saved invoice tax amounts</div>
         </div>
 
         <div className="illoca-card" style={{ padding: '1rem', borderLeft: '4px solid var(--status-amber)' }}>
@@ -1030,6 +1055,52 @@ export default function AnalyticsReports({
           <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>Payable to GST Department</div>
         </div>
       </div>
+
+      {nonGstInvoices.length > 0 && (
+        <div className="illoca-card" style={{ padding: '1.1rem 1.25rem', borderLeft: '4px solid var(--status-amber)' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap', alignItems: 'baseline' }}>
+            <h4 style={{ margin: 0 }}>Non-GST flagged bills · separate CA review</h4>
+            <strong>{nonGstInvoices.length} bills · ₹{nonGstReviewTotal.toLocaleString('en-IN')} · discounts ₹{nonGstReviewDiscount.toLocaleString('en-IN')}</strong>
+          </div>
+          <p style={{ margin: '0.45rem 0', fontSize: '0.76rem', color: 'var(--text-secondary)' }}>
+            Excluded from taxable B2B/B2C and HSN totals. Review bill-wise classification for the appropriate GSTR-1 section with your CA; these rows are marked for review in the CSV.
+          </p>
+          <div style={{ maxHeight: 220, overflow: 'auto' }}>
+            <table className="data-table" style={{ width: '100%', fontSize: '0.78rem' }}>
+              <thead><tr><th>Bill</th><th>Date</th><th>Type</th><th style={{ textAlign: 'right' }}>Discount</th><th style={{ textAlign: 'right' }}>Total</th></tr></thead>
+              <tbody>{nonGstInvoices.map(invoice => <tr key={invoice.invoiceNo || invoice.id}>
+                <td>{invoice.invoiceNo || invoice.id}</td><td>{invoice.date || '—'}</td><td>{invoice.invoiceType || 'Non-GST'}</td>
+                <td style={{ textAlign: 'right' }}>₹{(Number(invoice.discount) || 0).toLocaleString('en-IN')}</td>
+                <td style={{ textAlign: 'right' }}>₹{(Number(invoice.grandTotal) || 0).toLocaleString('en-IN')}</td>
+              </tr>)}</tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {selectedGstr1Returns.length > 0 && (
+        <div className="illoca-card" style={{ padding: '1.1rem 1.25rem', borderLeft: '4px solid var(--accent-primary)' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap', alignItems: 'baseline' }}>
+            <h4 style={{ margin: 0 }}>Recorded returns · credit-note reconciliation</h4>
+            <strong>{selectedGstr1Returns.length} returns · taxable reversal review ₹{returnTaxableReviewTotal.toLocaleString('en-IN')}</strong>
+          </div>
+          <p style={{ margin: '0.45rem 0', fontSize: '0.76rem', color: 'var(--text-secondary)' }}>
+            Separate review only; not netted into the sales totals until reconciled to an issued GST credit note. The CSV includes each return date, original bill, taxable basis, refund and retained amount.
+          </p>
+          <div style={{ maxHeight: 220, overflow: 'auto' }}>
+            <table className="data-table" style={{ width: '100%', fontSize: '0.78rem' }}>
+              <thead><tr><th>Return date</th><th>Original bill</th><th>Item</th><th style={{ textAlign: 'right' }}>Qty</th><th style={{ textAlign: 'right' }}>Taxable reversal</th><th style={{ textAlign: 'right' }}>Refund</th><th>Condition / stock</th></tr></thead>
+              <tbody>{selectedGstr1Returns.map(entry => <tr key={entry.id || `${entry.invoiceNo}-${entry.date}-${entry.originalItemIndex}`}>
+                <td>{entry.date || '—'}</td><td>{entry.invoiceNo}</td><td>{entry.originalProductName || '—'}</td>
+                <td style={{ textAlign: 'right' }}>{Number(entry.quantity) || 0}</td>
+                <td style={{ textAlign: 'right' }}>₹{entry.taxableReduction.toLocaleString('en-IN')}</td>
+                <td style={{ textAlign: 'right' }}>₹{(Number(entry.refundAmount) || 0).toLocaleString('en-IN')}</td>
+                <td>{entry.condition || 'Unrecorded'} · {entry.restocked ? 'restocked' : 'not restocked'}</td>
+              </tr>)}</tbody>
+            </table>
+          </div>
+        </div>
+      )}
 
       {/* Table 1: B2B Invoices (Table 4) */}
       <div className="illoca-card" style={{ padding: '1.25rem' }}>
@@ -1059,8 +1130,8 @@ export default function AnalyticsReports({
                   <th>Customer Name</th>
                   <th>Customer GSTIN</th>
                   <th style={{ textAlign: 'right' }}>Taxable Value</th>
-                  <th style={{ textAlign: 'right' }}>CGST (9%)</th>
-                  <th style={{ textAlign: 'right' }}>SGST (9%)</th>
+                  <th style={{ textAlign: 'right' }}>CGST</th>
+                  <th style={{ textAlign: 'right' }}>SGST</th>
                   <th style={{ textAlign: 'right' }}>Total Value</th>
                 </tr>
               </thead>
@@ -1114,7 +1185,7 @@ export default function AnalyticsReports({
               <tr>
                 <td><strong>B2C Others (Counter Retail)</strong></td>
                 <td>36-Telangana</td>
-                <td>18% (Smartphones & Electronics)</td>
+                <td>As recorded on invoices</td>
                 <td style={{ textAlign: 'right', fontWeight: 700 }}>₹{b2cTaxableTotal.toLocaleString()}</td>
                 <td style={{ textAlign: 'right' }}>₹{b2cCgstTotal.toLocaleString()}</td>
                 <td style={{ textAlign: 'right' }}>₹{b2cSgstTotal.toLocaleString()}</td>
@@ -1234,7 +1305,7 @@ export default function AnalyticsReports({
                   <th style={{ padding: '0.65rem 0.5rem', textAlign: 'center' }}>Units Sold</th>
                   <th style={{ padding: '0.65rem 0.5rem', textAlign: 'right' }}>Unit MRP</th>
                   <th style={{ padding: '0.65rem 0.5rem', textAlign: 'right' }}>Avg Selling Price</th>
-                  <th style={{ padding: '0.65rem 0.5rem', textAlign: 'right' }}>Buy Cost (before input GST)</th>
+                  <th style={{ padding: '0.65rem 0.5rem', textAlign: 'right' }}>Average Buy Cost (profit basis)</th>
                   <th style={{ padding: '0.65rem 0.5rem', textAlign: 'right' }}>Total Profit (₹)</th>
                   <th style={{ padding: '0.65rem 0.5rem', textAlign: 'right' }}>Margin %</th>
                   <th style={{ padding: '0.65rem 0.5rem', textAlign: 'center' }}>MRP Savings</th>
@@ -1242,8 +1313,6 @@ export default function AnalyticsReports({
               </thead>
               <tbody>
                 {filteredProductsTable.map((prod, idx) => {
-                  const unitProfit = prod.avgTaxableSellPrice - prod.unitBuy;
-
                   return (
                     <tr key={idx} style={{ borderBottom: '1px solid var(--border-color)' }}>
                       <td style={{ padding: '0.75rem 0.5rem' }}>

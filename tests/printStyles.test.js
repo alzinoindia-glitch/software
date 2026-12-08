@@ -10,7 +10,7 @@ test('A4 invoice print isolates the app and constrains the document to one page'
   assert.match(printTemplates, /createPortal\(\(/);
   assert.match(css, /body\.print-document-mode > #root\s*\{[^}]*display:\s*none/s);
   assert.match(css, /\.print-container\.print-invoice-a4\s*\{[^}]*page:\s*invoice-a4/s);
-  assert.match(css, /\.print-container\.print-invoice-a4\s*\{[^}]*height:\s*297mm/s);
+  assert.match(css, /\.print-container\.print-invoice-a4\s*\{[^}]*height:\s*286mm/s);
   assert.match(css, /\.invoice-a4-sheet\s*\{[^}]*zoom:\s*var\(--invoice-print-zoom/s);
 });
 

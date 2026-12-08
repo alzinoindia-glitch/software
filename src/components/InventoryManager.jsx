@@ -211,6 +211,7 @@ export default function InventoryManager({
     gstRate: 18,
     buyPrice: '',
     buyPriceIncludesGst: true,
+    inputTaxCreditClaimed: false,
     sellPrice: '',
     sellPriceIncludesGst: true,
     mrp: '',
@@ -591,6 +592,7 @@ export default function InventoryManager({
       gstRate: 18,
       buyPrice: '',
       buyPriceIncludesGst: true,
+      inputTaxCreditClaimed: false,
       sellPrice: '',
       sellPriceIncludesGst: true,
       mrp: '',
@@ -647,6 +649,7 @@ export default function InventoryManager({
       gstRate: item.gstRate !== undefined ? item.gstRate : 18,
       buyPrice: item.buyCostEntered !== undefined ? String(item.buyCostEntered) : item.buyPrice,
       buyPriceIncludesGst: item.buyPriceIncludesGst !== false,
+      inputTaxCreditClaimed: item.inputTaxCreditClaimed === true,
       sellPrice: item.sellPrice,
       sellPriceIncludesGst: item.sellPriceIncludesGst === undefined ? true : Boolean(item.sellPriceIncludesGst),
       mrp: item.mrp ? String(item.mrp) : '',
@@ -938,6 +941,7 @@ export default function InventoryManager({
             purchaseCostEntered: enteredBuyPrice,
             purchaseCostIncludesGst: buyPriceIncludesGst,
             purchaseGstRate: finalGstRate,
+            inputTaxCreditClaimed: formData.inputTaxCreditClaimed === true,
             receivedDate: formData.receivedDate || getLocalDateString()
           };
         });
@@ -955,6 +959,7 @@ export default function InventoryManager({
       unitCostEntered: enteredBuyPrice,
       unitCostIncludesGst: buyPriceIncludesGst,
       gstRate: finalGstRate,
+      inputTaxCreditClaimed: formData.inputTaxCreditClaimed === true,
       source: 'inventory'
     } : null;
 
@@ -1034,6 +1039,7 @@ export default function InventoryManager({
           buyCostBase,
           buyCostGst,
           buyPriceIncludesGst,
+          inputTaxCreditClaimed: formData.inputTaxCreditClaimed === true,
           sellPrice: Number(formData.sellPrice) || Number(item.sellPrice) || 0,
           sellPriceIncludesGst: Boolean(formData.sellPriceIncludesGst),
           ...(formData.hsn && !item.hsn ? { hsn: formData.hsn } : {}),
@@ -1075,6 +1081,7 @@ export default function InventoryManager({
         buyCostBase,
         buyCostGst,
         buyPriceIncludesGst,
+        inputTaxCreditClaimed: formData.inputTaxCreditClaimed === true,
         sellPrice: parseFloat(formData.sellPrice) || 0,
         sellPriceIncludesGst: Boolean(formData.sellPriceIncludesGst),
         mrp: formData.mrp === '' ? 0 : (parseFloat(formData.mrp) || 0),
@@ -2760,6 +2767,15 @@ export default function InventoryManager({
                     ? (formData.buyPriceIncludesGst ? 'GST is included in the entered cost.' : `GST at ${Number(formData.gstRate) || 18}% will be added to the entered cost.`)
                     : 'Non-GST item: no GST is added to the buy cost.'}
                 </div>
+                <label style={{ display: 'flex', alignItems: 'flex-start', gap: '0.4rem', marginTop: '0.4rem', fontSize: '0.72rem', fontWeight: 650, cursor: 'pointer', color: 'var(--text-secondary)' }}>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(formData.inputTaxCreditClaimed)}
+                    disabled={!formData.isGst}
+                    onChange={event => setFormData({ ...formData, inputTaxCreditClaimed: event.target.checked })}
+                  />
+                  Input GST credit was actually claimed on this purchase (confirm against purchase bill/ledger)
+                </label>
               </div>
 
               <div>

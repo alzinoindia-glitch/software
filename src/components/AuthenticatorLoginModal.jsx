@@ -56,7 +56,13 @@ export default function AuthenticatorLoginModal({ portal, isOpen, onClose, onSuc
       const { data, error: invokeError } = await client.functions.invoke('authenticator-session', { body: { action: 'login', portal, code } });
       if (invokeError) throw new Error(data?.error || invokeError.message || 'Could not verify the authenticator code.');
       if (data?.error || !data?.accessToken) throw new Error(data?.error || 'The authenticator service returned no session.');
-      storeAuthenticatorSession(data.accessToken, portal);
+      const session = data.session || { access_token: data.accessToken, refresh_token: data.refreshToken };
+      storeAuthenticatorSession(session, portal);
+      const { error: sessionError } = await client.auth.setSession({
+        access_token: session.access_token,
+        refresh_token: session.refresh_token
+      });
+      if (sessionError) throw sessionError;
       window.dispatchEvent(new Event('alzino-cloud-auth-ready'));
       setMessage('Code verified. Loading the shop data…');
       await onSuccess?.();
