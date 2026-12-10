@@ -31,6 +31,16 @@ const productGstRate = product => Math.max(0, Number(product?.gstRate ?? (produc
 const isSupplierPaymentUnverified = bill => bill?.paymentStatus === 'UNVERIFIED';
 const normalizedHeader = value => String(value || '').toLowerCase().replace(/[^a-z0-9]/g, '');
 const normalizedSupplierName = value => String(value || '').toLowerCase().replace(/\b(private limited|pvt ltd|limited|ltd)\b/g, ' ').replace(/[^a-z0-9]/g, '');
+// Treat common invoice formatting differences as the same supplier document:
+// E-INV/0855/26-27, 855/26-27 and 855 26 27 all normalize identically.
+const normalizeSupplierInvoiceNumber = value => String(value || '')
+  .trim()
+  .toUpperCase()
+  .replace(/^(?:E\s*[-/]?\s*INV(?:OICE)?|INV(?:OICE)?)\s*[-/#:]*/i, '')
+  .split(/[^A-Z0-9]+/)
+  .filter(Boolean)
+  .map(segment => /^\d+$/.test(segment) ? (segment.replace(/^0+(?=\d)/, '') || '0') : segment)
+  .join('/');
 const getCell = (row, ...names) => {
   const keys = Object.keys(row || {});
   const key = keys.find(candidate => names.includes(normalizedHeader(candidate)));
@@ -591,8 +601,21 @@ export default function ExpenseSupplier({
     }
     const invoiceNumber = inwardInvoiceNumber.trim() || existingBill?.invoiceNumber || `SUP-${Date.now().toString().slice(-6)}`;
     const billId = editingBillId || `BILL-${Date.now()}`;
-    const duplicateBill = (existingSupplier?.purchaseBills || []).some(bill => bill.id !== billId && String(bill.invoiceNumber || '').trim().toLowerCase() === invoiceNumber.toLowerCase());
-    if (duplicateBill) { alert('This supplier already has a bill with that invoice number.'); return; }
+    const normalizedInvoiceNumber = normalizeSupplierInvoiceNumber(invoiceNumber);
+    const supplierIdentity = String(existingSupplier?.gstin || '').replace(/[^a-z0-9]/gi, '').toUpperCase();
+    const duplicateEntry = suppliers.flatMap(record => (record.purchaseBills || []).map(bill => ({ supplier: record, bill })))
+      .find(({ supplier: record, bill }) => {
+        if (bill.id === billId || normalizeSupplierInvoiceNumber(bill.invoiceNumber) !== normalizedInvoiceNumber) return false;
+        const sameSupplier = supplierIdentity
+          ? String(record.gstin || '').replace(/[^a-z0-9]/gi, '').toUpperCase() === supplierIdentity
+          : String(record.id) === String(existingSupplier?.id || selectedSupplierId);
+        return sameSupplier;
+      });
+    if (duplicateEntry) {
+      const oldBill = duplicateEntry.bill;
+      alert(`Already added: ${oldBill.invoiceNumber || oldBill.id}${oldBill.date ? ` · ${oldBill.date}` : ''} · ₹${Number(oldBill.totalAmount || 0).toLocaleString('en-IN')}. No stock was changed.`);
+      return;
+    }
     const billLines = validLines.map(line => {
       const gstRate = productGstRate(line.product);
       const cost = getPurchaseCostBreakdown(line.unitCost, gstRate, line.unitCostIncludesGst);
