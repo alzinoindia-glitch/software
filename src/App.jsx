@@ -24,7 +24,6 @@ import { findProductFromScan, STANDARD_PRODUCT_TERMS_PRESETS, normalizeProductTe
 import { applyCustomTaxonomy, applyCustomTechnicians, getCustomTaxonomy, getCustomTechnicians } from './utils/customTaxonomy';
 import { 
   pullAllFromCloud, 
-  pullCollectionFromCloud,
   pushCollectionToCloud, 
   subscribeRealtimeSync,
   resolveCloudConflict,
@@ -467,6 +466,8 @@ export default function App() {
     }
     let cancelled = false;
     let hydrationGeneration = 0;
+    let initialHydrationFinished = false;
+    let resumeTimer = null;
     setCloudHydrated(false);
     setProductPolicyCleanupReady(false);
     const setters = {
@@ -483,7 +484,7 @@ export default function App() {
       CUSTOM_TECHNICIANS: applyCustomTechnicians
     };
     const handleCloudConflict = (event) => {
-      const { key, localPayload, conflictKey } = event.detail || {};
+      const { key, localPayload, cloudPayload, conflictKey } = event.detail || {};
       if (!key || !setters[key]) return;
       const domain = key.replace(/_/g, '-').toLowerCase();
       const savedAt = new Date().toISOString();
@@ -495,20 +496,36 @@ export default function App() {
         recoverySaved = true;
       } catch {}
       if (recoverySaved) setCloudRecoveryDrafts(current => [...current, recoveryDraft]);
-
-      const choice = window.prompt(
-        `A newer cloud version is available for ${domain}. ${recoverySaved ? 'A recovery copy of this device’s version is saved on this browser.' : 'This device’s version could not be saved as a recovery copy.'}\n\nTo replace cloud data, type REPLACE CLOUD exactly.\nAny other answer or Cancel loads the latest cloud version.`,
-        ''
-      )?.trim().toUpperCase();
-      if (choice === 'REPLACE CLOUD') {
-        resolveCloudConflict(key);
-        pushCollectionToCloud(key, localPayload);
-      } else {
-        resolveCloudConflict(key);
-        pullCollectionFromCloud(key, setters[key]).then(result => {
-          if (!result.success) console.warn('[CloudSync] Could not reload after conflict:', result.reason || result.error);
-        });
-      }
+      const mergeValues = (cloud, local) => {
+        if (Array.isArray(cloud) && Array.isArray(local)) {
+          const getId = item => item && typeof item === 'object' && (item.id ?? item.invoiceNo ?? item.jobId ?? item.voucherNo ?? item.claimId ?? item.code);
+          const cloudById = new Map(cloud.map((item, index) => [getId(item) == null ? `cloud:${index}` : String(getId(item)), item]));
+          const localOnly = [];
+          for (const [index, item] of local.entries()) {
+            const id = getId(item);
+            const stableId = id == null ? `local:${index}` : String(id);
+            if (!cloudById.has(stableId)) localOnly.push(item);
+            else if (id != null && item && typeof item === 'object' && !Array.isArray(item)) {
+              cloudById.set(stableId, mergeValues(cloudById.get(stableId), item));
+            }
+          }
+          return [...cloudById.values(), ...localOnly];
+        }
+        if (cloud && local && typeof cloud === 'object' && typeof local === 'object' && !Array.isArray(cloud) && !Array.isArray(local)) {
+          const merged = { ...local, ...cloud };
+          for (const field of Object.keys(local)) {
+            if (Object.prototype.hasOwnProperty.call(cloud, field)) merged[field] = mergeValues(cloud[field], local[field]);
+          }
+          return merged;
+        }
+        // A shared scalar value is ambiguous without a common base snapshot.
+        // Keep the latest cloud value and retain the full local payload above.
+        return cloud === undefined ? local : cloud;
+      };
+      const merged = mergeValues(cloudPayload, localPayload);
+      resolveCloudConflict(key);
+      setters[key](merged);
+      pushCollectionToCloud(key, merged);
       if (recoverySaved && conflictKey) try { localStorage.removeItem(conflictKey); } catch {}
     };
     const handleTaxonomyUpdated = event => pushCollectionToCloud('CUSTOM_TAXONOMY', event.detail?.taxonomy || getCustomTaxonomy());
@@ -537,14 +554,33 @@ export default function App() {
           detail: { key: 'CLOUD', status: 'error', message: `Store data could not be loaded from the cloud: ${error?.message || 'Connection failed.'}`, at: new Date().toISOString() }
         }));
       } finally {
-        if (!cancelled && attempt === hydrationGeneration) setCloudHydrationPending(false);
+        if (!cancelled && attempt === hydrationGeneration) {
+          setCloudHydrationPending(false);
+          initialHydrationFinished = true;
+        }
       }
     };
     const retryCloudHydration = () => { hydrateCloud(); };
+    const refreshWhenForeground = () => {
+      if (document.visibilityState === 'hidden' || !initialHydrationFinished) return;
+      if (resumeTimer) clearTimeout(resumeTimer);
+      resumeTimer = setTimeout(async () => {
+        if (cancelled || document.visibilityState === 'hidden') return;
+        retryPendingCloudWrites();
+        const result = await pullAllFromCloud(setters);
+        if (!result.success && !cancelled) {
+          window.dispatchEvent(new CustomEvent('alzino-cloud-sync-status', {
+            detail: { key: 'CLOUD', status: 'paused', message: result.reason || result.error || 'Waiting for cloud connection.', at: new Date().toISOString() }
+          }));
+        }
+      }, 250);
+    };
     window.addEventListener('alzino-cloud-sync-conflict', handleCloudConflict);
     window.addEventListener('alzino:taxonomy-updated', handleTaxonomyUpdated);
     window.addEventListener('alzino:technicians-updated', handleTechniciansUpdated);
     window.addEventListener('alzino-cloud-hydration-retry', retryCloudHydration);
+    window.addEventListener('focus', refreshWhenForeground);
+    document.addEventListener('visibilitychange', refreshWhenForeground);
     hydrateCloud();
     const unsubscribe = subscribeRealtimeSync(setters);
     return () => {
@@ -553,6 +589,9 @@ export default function App() {
       window.removeEventListener('alzino:taxonomy-updated', handleTaxonomyUpdated);
       window.removeEventListener('alzino:technicians-updated', handleTechniciansUpdated);
       window.removeEventListener('alzino-cloud-hydration-retry', retryCloudHydration);
+      window.removeEventListener('focus', refreshWhenForeground);
+      document.removeEventListener('visibilitychange', refreshWhenForeground);
+      if (resumeTimer) clearTimeout(resumeTimer);
       if (unsubscribe) unsubscribe();
     };
   }, [portal, isCashierAuthOpen, isAdminAuthModalOpen]);
@@ -652,7 +691,8 @@ export default function App() {
       setCloudSyncStatus(current => {
         const next = { ...current };
         if (status === 'saved') delete next[key];
-        else if (['error', 'paused', 'conflict'].includes(status)) next[key] = { status, message, at };
+        else if (status === 'conflict') delete next[key];
+        else if (['error', 'paused'].includes(status)) next[key] = { status, message, at };
         return next;
       });
     };
@@ -771,26 +811,6 @@ export default function App() {
   const lowStockCount = inventory.filter(i => i.stock <= i.lowStockThreshold).length;
   const pendingRepairsCount = repairJobs.filter(j => j.status !== 'Delivered').length;
 
-  const downloadCloudRecoveryDraft = draft => {
-    const blob = new Blob([JSON.stringify(draft, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `alzino-${draft.key.toLowerCase()}-recovery-${draft.savedAt.slice(0, 10)}.json`;
-    link.click();
-    URL.revokeObjectURL(url);
-  };
-
-  const restoreCloudRecoveryDraft = draft => {
-    const confirmation = window.prompt(
-      `This will replace the current cloud ${draft.key.toLowerCase()} data with the saved recovery copy. The current cloud copy cannot be recovered from this action. Type REPLACE CLOUD to continue.`,
-      ''
-    );
-    if (confirmation?.trim().toUpperCase() !== 'REPLACE CLOUD') return;
-    resolveCloudConflict(draft.key);
-    pushCollectionToCloud(draft.key, draft.payload);
-  };
-
   // Keep the protected admin workspace out of the rendered tree until both
   // the invited account and its authenticator factor have been verified.
   if (portal === 'admin' && isAdminAuthModalOpen) {
@@ -841,38 +861,20 @@ export default function App() {
                 display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.75rem',
                 flexWrap: 'wrap', padding: '0.65rem 1rem', margin: '0.65rem 1.25rem 0',
                 border: '1px solid var(--border-color)', borderRadius: 'var(--radius-md)',
-                background: Object.values(cloudSyncStatus).some(item => item.status === 'conflict') ? 'rgba(211, 63, 60, 0.1)' : 'rgba(234, 179, 8, 0.12)',
+                background: 'rgba(234, 179, 8, 0.12)',
                 color: 'var(--text-primary)', fontSize: '0.9rem'
               }}
             >
               <span>
-                <strong>{Object.values(cloudSyncStatus).some(item => item.status === 'conflict') ? 'Sync needs a choice.' : 'Cloud sync is pending.'}</strong>{' '}
+                <strong>Cloud sync is pending.</strong>{' '}
                 {Object.values(cloudSyncStatus).map(item => item.message).filter(Boolean).slice(-1)[0] || 'Your latest changes are saved on this device.'}
               </span>
-              {!Object.values(cloudSyncStatus).some(item => item.status === 'conflict') && (
-                <button type="button" className="btn-secondary" onClick={() => {
-                  if (cloudSyncStatus.CLOUD || cloudSyncStatus.REALTIME) window.dispatchEvent(new Event('alzino-cloud-hydration-retry'));
-                  else retryPendingCloudWrites();
-                }}>
-                  Sync now
-                </button>
-              )}
-            </section>
-          )}
-
-          {cloudRecoveryDrafts.length > 0 && (portal === 'admin' || portal === 'cashier') && (
-            <section role="status" aria-live="polite" style={{ padding: '0.75rem 1rem', margin: '0.65rem 1.25rem 0', border: '1px solid var(--border-color)', borderRadius: 'var(--radius-md)', background: 'var(--surface-primary)', color: 'var(--text-primary)' }}>
-              <strong>Local sync recovery copies</strong>
-              <p style={{ margin: '0.35rem 0 0.65rem', color: 'var(--text-secondary)' }}>These copies stay on this browser and are not uploaded. Download one before changing or clearing browser data.</p>
-              <div style={{ display: 'grid', gap: '0.5rem' }}>
-                {cloudRecoveryDrafts.map(draft => (
-                  <div key={draft.storageKey || `${draft.key}-${draft.savedAt}`} style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
-                    <span>{draft.key.replace(/_/g, ' ')} · {new Date(draft.savedAt).toLocaleString()}</span>
-                    <button type="button" className="btn-secondary" onClick={() => downloadCloudRecoveryDraft(draft)}>Download recovery copy</button>
-                    <button type="button" className="btn-secondary" disabled={!cloudHydrated} onClick={() => restoreCloudRecoveryDraft(draft)}>Restore to cloud…</button>
-                  </div>
-                ))}
-              </div>
+              <button type="button" className="btn-secondary" onClick={() => {
+                if (cloudSyncStatus.CLOUD || cloudSyncStatus.REALTIME) window.dispatchEvent(new Event('alzino-cloud-hydration-retry'));
+                else retryPendingCloudWrites();
+              }}>
+                Sync now
+              </button>
             </section>
           )}
 
@@ -1081,6 +1083,7 @@ export default function App() {
             invoices={invoices}
             setInvoices={setInvoices}
             warrantyClaims={warrantyClaims}
+            cloudRecoveryDrafts={cloudRecoveryDrafts}
             setWarrantyClaims={setWarrantyClaims}
             role={role}
             setRole={setRole}
