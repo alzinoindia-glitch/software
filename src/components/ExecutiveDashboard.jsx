@@ -28,7 +28,7 @@ import {
   Plus
 } from 'lucide-react';
 import { getAgingDays, applyOffer, removeOffer, recommendedOfferPct } from '../utils/stockOffers';
-import { sumRefunds, sumReturnProfitAdjustments, sumReplacementRevenueAdjustments, sumReplacementProfitAdjustments, sumReplacementSettlement, sumReturnTaxableRevenueAdjustments, sumReplacementTaxableRevenueAdjustments } from '../utils/returnAccounting';
+import { sumRefunds, sumReturnProfitAdjustments, sumReplacementRevenueAdjustments, sumReplacementProfitAdjustments, sumReplacementSettlement } from '../utils/returnAccounting';
 import { getInvoiceProfitSummary } from '../utils/profitAccounting';
 import { formatSignedRupees } from '../utils/moneyFormatting';
 
@@ -97,16 +97,13 @@ export default function ExecutiveDashboard({
   const todayTotalSale = todayInvoices.reduce((sum, inv) => sum + (Number(inv.grandTotal) || 0), 0) - todayRefundTotal + todayReplacementDelta;
   const todayPaidReceived = todayInvoices.reduce((sum, inv) => sum + (Number(inv.paidAmount) || 0), 0) - todayCashRefunds - todayUpiRefunds - todayOtherRefunds + todayCashExchangeSettlement + todayUpiExchangeSettlement + todayOtherExchangeSettlement;
 
-  // Profit and margin use the same GST-exclusive basis as POS and invoice line totals.
+  // Margin uses final billed sale less recorded purchase cost. GST is reported separately.
   const todayProfitSummaries = todayInvoices.map(getInvoiceProfitSummary);
   const todayProfitCoverageComplete = todayProfitSummaries.every(summary => summary.costCoverageComplete);
   const todayGrossProfit = todayProfitSummaries.reduce((sum, summary) => sum + (summary.costCoverageComplete ? (summary.profit ?? 0) : 0), 0)
     - sumReturnProfitAdjustments(invoices, todayReturnDate) + sumReplacementProfitAdjustments(invoices, todayReturnDate);
-  const todayTaxableSales = todayProfitSummaries.reduce((sum, summary) => sum + summary.revenue, 0)
-    + sumReturnTaxableRevenueAdjustments(invoices, todayReturnDate)
-    + sumReplacementTaxableRevenueAdjustments(invoices, todayReturnDate);
-  const todayProfitMarginPercent = todayTaxableSales > 0 && todayProfitCoverageComplete
-    ? ((todayGrossProfit / todayTaxableSales) * 100).toFixed(1)
+  const todayProfitMarginPercent = todayTotalSale > 0 && todayProfitCoverageComplete
+    ? ((todayGrossProfit / todayTotalSale) * 100).toFixed(1)
     : null;
 
   // 3. CASH / UPI ALAG COLLECTION
@@ -399,17 +396,17 @@ export default function ExecutiveDashboard({
         <div className="illoca-card" style={{ padding: '1.1rem' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '0.5rem' }}>
             <span style={{ fontSize: '0.75rem', fontWeight: 800, color: 'var(--text-secondary)', textTransform: 'uppercase' }}>
-              2. Aaj Ka Gross Profit
+              2. Aaj Ka Gross Margin
             </span>
-            <span className="mono-tag" style={{ background: 'var(--status-green-bg)', color: 'var(--status-green)', fontWeight: 800 }}>
-              {todayProfitMarginPercent === null ? 'Margin unavailable' : `${todayProfitMarginPercent}% margin before GST`}
+            <span className="mono-tag" style={{ background: todayGrossProfit < 0 ? 'var(--status-red-bg)' : 'var(--status-green-bg)', color: todayGrossProfit < 0 ? 'var(--status-red)' : 'var(--status-green)', fontWeight: 800 }}>
+              {todayProfitMarginPercent === null ? 'Margin unavailable' : `${todayProfitMarginPercent}% of billed sales before GST settlement`}
             </span>
           </div>
-          <div style={{ fontSize: '1.85rem', fontWeight: 900, color: 'var(--status-green)', fontFamily: 'var(--font-heading)' }}>
-            {todayProfitCoverageComplete ? `₹${todayGrossProfit.toLocaleString()}` : `₹${todayGrossProfit.toLocaleString()}*`}
+          <div style={{ fontSize: '1.85rem', fontWeight: 900, color: todayGrossProfit >= 0 ? 'var(--status-green)' : 'var(--status-red)', fontFamily: 'var(--font-heading)' }}>
+            {todayProfitCoverageComplete ? `${todayGrossProfit >= 0 ? '+' : '−'}₹${Math.abs(todayGrossProfit).toLocaleString()}` : `${todayGrossProfit >= 0 ? '+' : '−'}₹${Math.abs(todayGrossProfit).toLocaleString()}*`}
           </div>
           <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', marginTop: '0.35rem' }}>
-            {todayProfitCoverageComplete ? 'Sales before GST less purchase cost before input GST' : '*Known-cost invoices only; add missing supplier costs for the full-day total'}
+            {todayProfitCoverageComplete ? 'Final billed sales less recorded purchase cost; GST totals shown separately' : '*Known-cost invoices only; add missing supplier costs for the full-day total'}
           </div>
         </div>
 

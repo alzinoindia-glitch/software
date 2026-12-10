@@ -55,11 +55,10 @@ const isMarginSchemeLine = (item, invoice, itemCount) => item?.isUsedMobileMargi
   ));
 
 /**
- * Summarize profit on a consistent tax basis: GST invoices use taxable sales
- * and purchase costs, while non-GST estimates compare gross sales and costs.
- * Missing cost data stays unknown rather than being presented as zero profit.
- * Historical summaries are recalculated from saved line/cost snapshots at
- * read time without mutating stored invoices.
+ * Summarize the sale-minus-recorded-cost margin while keeping taxable revenue
+ * and GST available as separate fields. Missing cost data stays unknown.
+ * Historical summaries use saved sale-time line/cost snapshots and never
+ * mutate the stored invoice.
  */
 export const getInvoiceProfitSummary = (invoice = {}) => {
   const items = Array.isArray(invoice.items) ? invoice.items : [];
@@ -98,15 +97,17 @@ export const getInvoiceProfitSummary = (invoice = {}) => {
     const cost = costKnown ? roundMoney(getInvoiceItemProfitCostForProfit(item, { marginScheme })) : null;
     const recordedProfit = hasValue(item?.profit) ? roundMoney(item.profit) : null;
     const revenue = marginScheme ? roundMoney(line.gross - line.gst) : line.taxable;
-    const profit = cost !== null ? roundMoney(revenue - cost) : recordedProfit;
+    const profitRevenue = marginScheme ? roundMoney(line.gross - line.gst) : line.gross;
+    const profit = cost !== null ? roundMoney(profitRevenue - cost) : recordedProfit;
     return {
       item,
       revenue: roundMoney(revenue),
+      profitRevenue: roundMoney(profitRevenue),
       gst: roundMoney(line.gst),
       gross: roundMoney(line.gross),
       cost,
       profit,
-      marginPct: profit !== null && revenue > 0 ? profit / revenue * 100 : null
+      marginPct: profit !== null && profitRevenue > 0 ? profit / profitRevenue * 100 : null
     };
   });
 
@@ -124,13 +125,14 @@ export const getInvoiceProfitSummary = (invoice = {}) => {
     : null;
   const costCoverageComplete = lines.every(line => line.cost !== null)
     && !(invoice.isRepairInvoice && items.some(item => item?.costCoverage && item.costCoverage !== 'Complete'));
+  const grossRevenue = lines.length ? roundMoney(lines.reduce((sum, line) => sum + line.gross, 0)) : roundMoney(invoice.grandTotal);
 
   return {
     revenue: lines.length ? revenue : roundMoney(hasValue(invoice.taxableAmount) ? invoice.taxableAmount : invoice.grandTotal),
-    grossRevenue: lines.length ? roundMoney(lines.reduce((sum, line) => sum + line.gross, 0)) : roundMoney(invoice.grandTotal),
+    grossRevenue,
     cost,
     profit,
-    marginPct: profit !== null && costCoverageComplete && revenue > 0 ? profit / revenue * 100 : null,
+    marginPct: profit !== null && costCoverageComplete && grossRevenue > 0 ? profit / grossRevenue * 100 : null,
     lines,
     costCoverageComplete
   };

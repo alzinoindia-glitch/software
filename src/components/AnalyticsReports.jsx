@@ -3,7 +3,7 @@ import { getInvoiceProfitSummary } from '../utils/profitAccounting';
 import { formatSignedRupees } from '../utils/moneyFormatting';
 import { getInvoiceTaxableAmount, getItemTaxableAmount, splitGstr1Invoices } from '../utils/gstr1Accounting';
 import React, { useState, useMemo } from 'react';
-import { getInvoiceReturns, getInvoiceTransactions, getReturnProfitBasis, isDateInReportRange, sumRefunds, sumReturnProfitAdjustments, sumReplacementRevenueAdjustments, sumReplacementProfitAdjustments, sumReplacementSettlement, sumPendingRefundLiabilities, sumReturnTaxableRevenueAdjustments, sumReplacementTaxableRevenueAdjustments } from '../utils/returnAccounting';
+import { getInvoiceReturns, getInvoiceTransactions, getReturnProfitBasis, getRetainedProfitRevenue, isDateInReportRange, sumRefunds, sumReturnProfitAdjustments, sumReplacementRevenueAdjustments, sumReplacementProfitAdjustments, sumReplacementSettlement, sumPendingRefundLiabilities, sumReturnTaxableRevenueAdjustments, sumReplacementTaxableRevenueAdjustments } from '../utils/returnAccounting';
 import { 
   TrendingUp, 
   IndianRupee, 
@@ -242,8 +242,9 @@ export default function AnalyticsReports({
       const qty = Number(entry.quantity || 0);
       const returnedAmount = Number(entry.refundAmount || 0);
       const { unitProfit: originalUnitProfit, unitCost: unitBuy, unitRevenue: originalUnitRevenue } = getReturnProfitBasis(invoices, entry);
+      const retainedProfitRevenue = getRetainedProfitRevenue(invoices, entry);
       const retainedTaxable = Number(entry.retainedTaxableAmount || 0);
-      const profitAdjustment = originalUnitProfit * qty + (entry.restocked ? 0 : unitBuy * qty) - retainedTaxable;
+      const profitAdjustment = originalUnitProfit * qty + (entry.restocked ? 0 : unitBuy * qty) - retainedProfitRevenue;
       const invMatch = inventory.find((invIt) => String(invIt.id) === String(entry.originalProductId) || invIt.name?.toLowerCase() === key.toLowerCase());
       const category = entry.originalCategory || invMatch?.category || 'Mobile Accessories';
       if (!map[key]) map[key] = { name: key, category, brand: invMatch?.brand || 'ALZINO', unitsSold: 0, unitMrp: invMatch?.mrp || 0, totalMrp: 0, unitBuy, totalBuyCost: 0, totalRevenue: 0, totalGrossRevenue: 0, totalProfit: 0, profitCoverageComplete: true, avgSellPrice: 0 };
@@ -266,7 +267,7 @@ export default function AnalyticsReports({
       original.totalRevenue += Number(entry.retainedTaxableAmount || 0);
       original.totalGrossRevenue -= Number(entry.originalUnitPaid || 0) * qty;
       original.totalGrossRevenue += Number(entry.allowanceReduction || 0);
-      original.totalProfit -= originalUnitProfit * qty - Number(entry.retainedTaxableAmount || 0);
+      original.totalProfit -= originalUnitProfit * qty - getRetainedProfitRevenue(invoices, entry);
       if (entry.restocked) original.totalBuyCost -= originalUnitCost * qty;
 
       (entry.replacements || (entry.replacement ? [entry.replacement] : [])).forEach((replacementLine) => {
@@ -285,7 +286,7 @@ export default function AnalyticsReports({
       p.avgTaxableSellPrice = p.unitsSold > 0 ? Math.round(p.totalRevenue / p.unitsSold) : 0;
       p.avgSellPrice = p.unitsSold > 0 ? Math.round(p.totalGrossRevenue / p.unitsSold) : 0;
       p.unitBuy = p.unitsSold > 0 ? p.totalBuyCost / p.unitsSold : 0;
-      p.marginPct = p.profitCoverageComplete && p.totalRevenue > 0 ? Math.round((p.totalProfit / p.totalRevenue) * 100) : null;
+      p.marginPct = p.profitCoverageComplete && p.totalGrossRevenue > 0 ? Math.round((p.totalProfit / p.totalGrossRevenue) * 100) : null;
       p.discountFromMrp = p.totalMrp > p.totalGrossRevenue ? Math.round(((p.totalMrp - p.totalGrossRevenue) / p.totalMrp) * 100) : 0;
       return p;
     });
@@ -525,8 +526,8 @@ export default function AnalyticsReports({
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem' }}>
         <div style={{ display: 'flex', alignItems: 'baseline', gap: '0.6rem' }}>
           <h2 style={{ fontSize: '1.25rem', fontWeight: 800 }}>Financial Intelligence & Store Reports</h2>
-          <span style={{ fontSize: '0.78rem', color: 'var(--status-green)', fontFamily: 'var(--font-mono)', fontWeight: 700 }}>
-            Net Store Profit: ₹{netProfit.toLocaleString()}
+          <span style={{ fontSize: '0.78rem', color: netProfit >= 0 ? 'var(--status-green)' : 'var(--status-red)', fontFamily: 'var(--font-mono)', fontWeight: 700 }}>
+            Net Store Margin after expenses (before GST settlement): {netProfit >= 0 ? '+' : '−'}₹{Math.abs(netProfit).toLocaleString()}
           </span>
         </div>
 
@@ -728,13 +729,13 @@ export default function AnalyticsReports({
         {/* Total Realized Gross Profit */}
         <div className="stat-card" style={{ padding: '0.85rem 1rem' }}>
           <div style={{ fontSize: '0.72rem', color: 'var(--text-secondary)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
-            Gross Profit
+            Sale Less Purchase Cost
           </div>
-          <div style={{ fontSize: '1.45rem', fontWeight: 800, fontFamily: 'var(--font-heading)', color: 'var(--status-green)', marginTop: '0.2rem' }}>
-            ₹{totalGrossProfit.toLocaleString()}
+          <div style={{ fontSize: '1.45rem', fontWeight: 800, fontFamily: 'var(--font-heading)', color: totalGrossProfit >= 0 ? 'var(--status-green)' : 'var(--status-red)', marginTop: '0.2rem' }}>
+            {totalGrossProfit >= 0 ? '+' : '−'}₹{Math.abs(totalGrossProfit).toLocaleString()}
           </div>
-          <div style={{ fontSize: '0.72rem', color: 'var(--status-green)', fontWeight: 600, marginTop: '0.2rem' }}>
-            {billsMissingCost ? `Margin unavailable: cost missing on ${billsMissingCost} bill(s)` : totalRevenue > 0 ? `${Math.round((totalGrossProfit / totalRevenue) * 100)}% margin before GST` : ''}
+          <div style={{ fontSize: '0.72rem', color: totalGrossProfit >= 0 ? 'var(--status-green)' : 'var(--status-red)', fontWeight: 600, marginTop: '0.2rem' }}>
+            {billsMissingCost ? `Margin unavailable: cost missing on ${billsMissingCost} bill(s)` : totalGrossRevenue > 0 ? `${Math.round((totalGrossProfit / totalGrossRevenue) * 100)}% of billed sales before GST settlement and expenses` : ''}
           </div>
         </div>
       </div>

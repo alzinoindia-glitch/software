@@ -161,7 +161,6 @@ export default function InvoicesHub({
   const totalBilled = filteredInvoices.reduce((sum, inv) => sum + (Number(inv.grandTotal) || 0), 0);
   const invoiceProfitSummaries = filteredInvoices.map(inv => getInvoiceProfitSummary(inv));
   const totalProfit = invoiceProfitSummaries.reduce((sum, summary) => sum + (summary.costCoverageComplete ? (summary.profit ?? 0) : 0), 0);
-  const totalTaxableRevenue = invoiceProfitSummaries.reduce((sum, summary) => sum + summary.revenue, 0);
   const billsMissingCost = invoiceProfitSummaries.filter(summary => !summary.costCoverageComplete).length;
   const totalPaid = filteredInvoices.reduce((sum, inv) => sum + (Number(inv.paidAmount) || 0), 0);
   const totalDueKhata = filteredInvoices.reduce((sum, inv) => sum + getInvoiceBalance(inv), 0);
@@ -634,15 +633,15 @@ export default function InvoicesHub({
 
         <div className="stat-card" style={{ padding: '0.85rem 1rem' }}>
           <div style={{ fontSize: '0.72rem', color: 'var(--text-secondary)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
-            Gross Profit (before expenses)
+            Sale Less Purchase Cost
           </div>
-          <div style={{ fontSize: '1.45rem', fontWeight: 800, fontFamily: 'var(--font-heading)', color: 'var(--status-green)', marginTop: '0.2rem' }}>
-            ₹{totalProfit.toLocaleString()}
+          <div style={{ fontSize: '1.45rem', fontWeight: 800, fontFamily: 'var(--font-heading)', color: totalProfit >= 0 ? 'var(--status-green)' : 'var(--status-red)', marginTop: '0.2rem' }}>
+            {totalProfit >= 0 ? '+' : '−'}₹{Math.abs(totalProfit).toLocaleString()}
           </div>
           <div style={{ fontSize: '0.72rem', color: 'var(--text-secondary)', marginTop: '0.2rem' }}>
             {billsMissingCost > 0
               ? `Margin unavailable: cost missing on ${billsMissingCost} bill${billsMissingCost === 1 ? '' : 's'}`
-              : totalTaxableRevenue > 0 ? `${Math.round((totalProfit / totalTaxableRevenue) * 100)}% margin on sales before GST` : 'No taxable sales in this period'}
+              : totalBilled > 0 ? `${Math.round((totalProfit / totalBilled) * 100)}% margin on billed sales; GST shown separately` : 'No billed sales in this period'}
           </div>
         </div>
 

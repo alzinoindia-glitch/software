@@ -784,7 +784,7 @@ export default function PosBilling({
   // Total line profit (for admin mode)
   const totalProfit = discountedSaleLines.reduce((sum, line) => {
     const cost = getCartCostBreakdown(line.item);
-    return sum + line.totals.taxable - cost.profitCostTotal;
+    return sum + line.totals.gross - cost.profitCostTotal;
   }, 0);
   const totalProfitCostBasis = discountedSaleLines.reduce((sum, line) =>
     sum + getCartCostBreakdown(line.item).profitCostTotal, 0);
@@ -1040,7 +1040,7 @@ export default function PosBilling({
         taxable: tax.taxable,
         gstAmount: tax.gst,
         total: tax.gross,
-        profit: tax.taxable - cost.profitCostTotal,
+        profit: tax.gross - cost.profitCostTotal,
         warranty: item.warrantyIncluded ? (item.warranty || '').trim() : '',
         termsAndConditions: normalizeProductTerms(item.termsAndConditions),
         supplierAllocations: cost.supplierAllocations,
@@ -1983,10 +1983,10 @@ export default function PosBilling({
               {role === 'admin' && cart.length > 0 && (
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', marginTop: '0.45rem', padding: '0.4rem 0.65rem', borderRadius: '7px', background: totalProfit < 0 ? 'var(--status-red-bg)' : 'var(--status-green-bg)', color: totalProfit < 0 ? 'var(--status-red)' : 'var(--status-green)', fontSize: '0.76rem' }}>
                   <div>
-                    <strong>{totalProfit < 0 ? 'Estimated loss before expenses' : 'Estimated profit before expenses'}</strong>
+                    <strong>{totalProfit < 0 ? 'Estimated loss' : 'Estimated profit'}</strong>
                     <span style={{ display: 'block', fontSize: '0.68rem', color: 'var(--text-secondary)' }}>
                       {totalCostCoverage
-                        ? `₹${totalTaxable.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${isNonGst ? 'sales' : 'taxable sales'} − ₹${totalProfitCostBasis.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} recorded cost; discount applied once.`
+                        ? `₹${grandTotal.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} final sale − ₹${totalProfitCostBasis.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} recorded purchase cost; discount applied once. GST is shown separately.`
                         : 'Some item purchase costs are missing; profit is incomplete.'}
                     </span>
                   </div>
