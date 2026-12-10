@@ -1,5 +1,5 @@
 import { applySaleDiscount, getSalePriceBreakdown } from './gstPricing.js';
-import { getInvoiceItemProfitCostForProfit } from './supplierAccounting.js';
+import { getCompleteSupplierAllocationCost, getInvoiceItemProfitCostForProfit } from './supplierAccounting.js';
 
 const amount = value => {
   const number = Number(value);
@@ -43,6 +43,7 @@ const hasRecordedPurchaseCost = (item, _invoice) => hasValue(item?.profitCostOfG
     || hasValue(unit?.purchaseCostEntered)
     || hasValue(unit?.unitRecord?.purchaseCost)
     || hasValue(unit?.unitRecord?.purchaseCostEntered))
+  || getCompleteSupplierAllocationCost(item) !== null
   // `buyPrice` on an invoice line is the sale-time cost snapshot. When legacy
   // GST metadata is absent, keep it as gross cost (no ITC deduction) rather
   // than hiding known cost or borrowing today's inventory price.

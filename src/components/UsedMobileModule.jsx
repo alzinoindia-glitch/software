@@ -2,6 +2,7 @@ import { getLocalDateString } from '../utils/dateUtils';
 import { getNextInvoiceNumber } from '../utils/invoiceNumbering';
 import { getPurchaseCostBreakdown, getSalePriceBreakdown, getSecondHandMarginBreakdown } from '../utils/gstPricing';
 import { getInvoiceProfitSummary } from '../utils/profitAccounting';
+import { formatSignedRupees } from '../utils/moneyFormatting';
 import React, { useState, useMemo } from 'react';
 import { 
   Smartphone, 
@@ -789,8 +790,8 @@ export default function UsedMobileModule({
           <div style={{ fontSize: '1.4rem', fontWeight: 800, fontFamily: 'var(--font-heading)', color: 'var(--accent-primary)', marginTop: '0.2rem' }}>
             ₹{totalStockSellValue.toLocaleString()}
           </div>
-          <div style={{ fontSize: '0.72rem', color: 'var(--status-green)', fontWeight: 600, marginTop: '0.2rem' }}>
-            Projected Margin: +₹{totalProjectedProfit.toLocaleString()}
+          <div style={{ fontSize: '0.72rem', color: totalProjectedProfit >= 0 ? 'var(--status-green)' : 'var(--status-red)', fontWeight: 600, marginTop: '0.2rem' }}>
+            Projected Margin: {formatSignedRupees(totalProjectedProfit, { maximumFractionDigits: 0 })}
           </div>
         </div>
 
@@ -801,8 +802,8 @@ export default function UsedMobileModule({
           <div style={{ fontSize: '1.4rem', fontWeight: 800, fontFamily: 'var(--font-heading)', color: 'var(--text-primary)', marginTop: '0.2rem' }}>
             ₹{totalRefurbRevenue.toLocaleString()}
           </div>
-          <div style={{ fontSize: '0.72rem', color: 'var(--status-green)', fontWeight: 600, marginTop: '0.2rem' }}>
-            Realized Profit: {totalRefurbProfit < 0 ? '-₹' : '+₹'}{Math.abs(totalRefurbProfit).toLocaleString('en-IN', { maximumFractionDigits: 2 })}
+          <div style={{ fontSize: '0.72rem', color: totalRefurbProfit >= 0 ? 'var(--status-green)' : 'var(--status-red)', fontWeight: 600, marginTop: '0.2rem' }}>
+            Realized Profit: {formatSignedRupees(totalRefurbProfit)}
             {refurbBillsMissingCost > 0 && <span style={{ color: 'var(--status-red)' }}> · {refurbBillsMissingCost} bill(s) missing cost</span>}
           </div>
         </div>
@@ -989,7 +990,7 @@ export default function UsedMobileModule({
                             fontSize: '0.78rem',
                             fontFamily: 'var(--font-mono)'
                           }}>
-                            {margin >= 0 ? `+₹${margin.toLocaleString()} (${marginPct}%)` : `-₹${Math.abs(margin)}`}
+                            {formatSignedRupees(margin, { maximumFractionDigits: 0 })} ({marginPct}%)
                           </span>
                         </td>
 
@@ -1778,9 +1779,9 @@ export default function UsedMobileModule({
                           ₹{inv.grandTotal.toLocaleString()}
                         </td>
 
-                        <td style={{ padding: '0.75rem 0.5rem', textAlign: 'right', fontWeight: 700, fontFamily: 'var(--font-mono)', color: 'var(--status-green)' }}>
+                        <td style={{ padding: '0.75rem 0.5rem', textAlign: 'right', fontWeight: 700, fontFamily: 'var(--font-mono)', color: (profitSummary.profit ?? 0) >= 0 ? 'var(--status-green)' : 'var(--status-red)' }}>
                           {profitSummary.costCoverageComplete
-                            ? `${(profitSummary.profit ?? 0) >= 0 ? '+' : '-'}₹${Math.abs(profitSummary.profit ?? 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`
+                            ? formatSignedRupees(profitSummary.profit ?? 0)
                             : 'Cost data incomplete'}
                         </td>
 
@@ -2092,7 +2093,7 @@ export default function UsedMobileModule({
                         color: profit >= 0 ? 'var(--status-green)' : 'var(--status-red)',
                         marginTop: '0.1rem'
                       }}>
-                        {profit >= 0 ? `Profit: +₹${profit.toLocaleString()} (${marginPct}%)` : `Loss: -₹${Math.abs(profit).toLocaleString()}`}
+                        {profit >= 0 ? `Profit: ${formatSignedRupees(profit, { maximumFractionDigits: 0 })} (${marginPct}%)` : `Loss: ${formatSignedRupees(profit, { maximumFractionDigits: 0 })}`}
                       </div>
                     </div>
                   );

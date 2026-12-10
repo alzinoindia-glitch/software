@@ -14,6 +14,7 @@ import {
   ArrowUpRight
 } from 'lucide-react';
 import { getUpiQrUrl, renderBarcodeSvg } from '../utils/barcode';
+import { formatSignedRupees } from '../utils/moneyFormatting';
 
 export default function IllocaPulloutDrawer({ 
   isOpen, 
@@ -322,7 +323,7 @@ export default function IllocaPulloutDrawer({
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.8rem', borderTop: '1px dashed var(--border-color)', paddingTop: '0.5rem', marginTop: '0.5rem' }}>
                   <span>Net Profit to Shop:</span>
-                  <strong style={{ color: 'var(--status-green)' }}>+₹{estimatedProfit.toLocaleString()}</strong>
+                  <strong style={{ color: estimatedProfit >= 0 ? 'var(--status-green)' : 'var(--status-red)' }}>{formatSignedRupees(estimatedProfit, { maximumFractionDigits: 0 })}</strong>
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.8rem', marginTop: '0.3rem', color: 'var(--text-secondary)' }}>
                   <span>GST Collected:</span>

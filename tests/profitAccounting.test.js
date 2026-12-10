@@ -128,6 +128,35 @@ test('uses ALZ-INV-0257 sale-time cost and keeps its saved legacy GST totals', (
   assert.equal(summary.lines[0].gst, 125.82);
 });
 
+test('recovers missing invoice line cost from complete sale-time supplier allocations', () => {
+  const summary = getInvoiceProfitSummary({
+    isNonGst: true,
+    grandTotal: 500,
+    items: [{
+      qty: 2,
+      total: 500,
+      buyPrice: 0,
+      supplierAllocations: [
+        { quantity: 1, purchaseCostTotal: 120 },
+        { quantity: 1, purchaseCostTotal: 150 }
+      ]
+    }]
+  });
+
+  assert.equal(summary.cost, 270);
+  assert.equal(summary.profit, 230);
+  assert.equal(summary.costCoverageComplete, true);
+});
+
+test('does not treat partial supplier allocations as complete sale cost', () => {
+  const summary = getInvoiceProfitSummary({
+    items: [{ qty: 2, total: 500, supplierAllocations: [{ quantity: 1, purchaseCostTotal: 120 }] }]
+  });
+
+  assert.equal(summary.cost, null);
+  assert.equal(summary.costCoverageComplete, false);
+});
+
 test('recalculates a GST invoice from taxable sales and recoverable purchase GST without mutation', () => {
   const invoice = {
     totalProfit: 5432.21,

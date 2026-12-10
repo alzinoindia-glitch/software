@@ -1,5 +1,6 @@
 import { getLocalDateString } from '../utils/dateUtils';
 import { getInvoiceProfitSummary } from '../utils/profitAccounting';
+import { formatSignedRupees } from '../utils/moneyFormatting';
 import { getInvoiceTaxableAmount, getItemTaxableAmount, splitGstr1Invoices } from '../utils/gstr1Accounting';
 import React, { useState, useMemo } from 'react';
 import { getInvoiceReturns, getInvoiceTransactions, getReturnProfitBasis, isDateInReportRange, sumRefunds, sumReturnProfitAdjustments, sumReplacementRevenueAdjustments, sumReplacementProfitAdjustments, sumReplacementSettlement, sumPendingRefundLiabilities, sumReturnTaxableRevenueAdjustments, sumReplacementTaxableRevenueAdjustments } from '../utils/returnAccounting';
@@ -782,9 +783,7 @@ export default function AnalyticsReports({
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', marginTop: '0.2rem' }}>
                 <div style={{ fontSize: '0.72rem', color: 'var(--text-secondary)' }}>Profit:</div>
                 <div style={{ fontWeight: 800, fontFamily: 'var(--font-mono)', color: cat.costCoverageComplete ? (cat.profit >= 0 ? 'var(--status-green)' : 'var(--status-red)') : 'var(--status-red)', fontSize: '0.92rem' }}>
-                  {cat.costCoverageComplete
-                    ? `${cat.profit >= 0 ? '+' : '-'}₹${Math.abs(cat.profit).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`
-                    : 'Incomplete · cost missing'}
+                  {cat.costCoverageComplete ? formatSignedRupees(cat.profit) : 'Incomplete · cost missing'}
                 </div>
               </div>
 
@@ -1347,7 +1346,7 @@ export default function AnalyticsReports({
                       </td>
 
                       <td style={{ padding: '0.75rem 0.5rem', textAlign: 'right', fontWeight: 800, fontFamily: 'var(--font-mono)', color: prod.totalProfit >= 0 ? 'var(--status-green)' : 'var(--status-red)', fontSize: '0.92rem' }}>
-                        {!prod.profitCoverageComplete ? 'Cost missing' : prod.totalProfit >= 0 ? `+₹${prod.totalProfit.toLocaleString()}` : `-₹${Math.abs(prod.totalProfit).toLocaleString()}`}
+                        {!prod.profitCoverageComplete ? 'Cost missing' : formatSignedRupees(prod.totalProfit, { maximumFractionDigits: 0 })}
                       </td>
 
                       <td style={{ padding: '0.75rem 0.5rem', textAlign: 'right' }}>

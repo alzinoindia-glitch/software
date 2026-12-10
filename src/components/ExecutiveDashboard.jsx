@@ -30,6 +30,7 @@ import {
 import { getAgingDays, applyOffer, removeOffer, recommendedOfferPct } from '../utils/stockOffers';
 import { sumRefunds, sumReturnProfitAdjustments, sumReplacementRevenueAdjustments, sumReplacementProfitAdjustments, sumReplacementSettlement, sumReturnTaxableRevenueAdjustments, sumReplacementTaxableRevenueAdjustments } from '../utils/returnAccounting';
 import { getInvoiceProfitSummary } from '../utils/profitAccounting';
+import { formatSignedRupees } from '../utils/moneyFormatting';
 
 export default function ExecutiveDashboard({
   invoices = [],
@@ -456,7 +457,7 @@ export default function ExecutiveDashboard({
           </div>
           <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', marginTop: '0.35rem', display: 'flex', justifyContent: 'space-between' }}>
             <span>Retail Value: <strong>₹{totalStockRetailValue.toLocaleString()}</strong></span>
-            <span style={{ color: 'var(--status-green)' }}>+₹{potentialInventoryMargin.toLocaleString()} Gain</span>
+            <span style={{ color: potentialInventoryMargin >= 0 ? 'var(--status-green)' : 'var(--status-red)' }}>{formatSignedRupees(potentialInventoryMargin, { maximumFractionDigits: 0 })} {potentialInventoryMargin >= 0 ? 'Gain' : 'Loss'}</span>
           </div>
         </div>
 

@@ -86,6 +86,28 @@ export const getInvoiceItemProfitCost = (item, { includePurchaseGst = false } = 
 
 const hasAmount = value => value !== undefined && value !== null && value !== '' && Number.isFinite(Number(value));
 
+export const getCompleteSupplierAllocationCost = item => {
+  const quantity = Math.max(0, Number(item?.qty) || 0);
+  if (!quantity || !Array.isArray(item?.supplierAllocations) || !item.supplierAllocations.length) return null;
+  let remaining = quantity;
+  let total = 0;
+  for (const allocation of item.supplierAllocations) {
+    const allocationQuantity = Math.max(0, Number(allocation?.quantity) || 0);
+    if (!allocationQuantity) continue;
+    const allocationTotal = hasAmount(allocation?.purchaseCostTotal)
+      ? Math.max(0, Number(allocation.purchaseCostTotal) || 0)
+      : hasAmount(allocation?.unitCost)
+        ? Math.max(0, Number(allocation.unitCost) || 0) * allocationQuantity
+        : null;
+    if (allocationTotal === null) return null;
+    const allocated = Math.min(remaining, allocationQuantity);
+    total += allocationTotal / allocationQuantity * allocated;
+    remaining -= allocated;
+    if (remaining <= 0) return Math.round((total + Number.EPSILON) * 100) / 100;
+  }
+  return null;
+};
+
 const grossSavedCost = (item, quantity) => {
   if (hasAmount(item?.costOfGoods)) return Math.max(0, Number(item.costOfGoods) || 0);
   const rate = Math.max(0, Number(item?.purchaseGstRate) || 0);
@@ -121,6 +143,14 @@ const grossSavedCost = (item, quantity) => {
 export const getInvoiceItemProfitCostForProfit = (item, { marginScheme = false } = {}) => {
   const quantity = Math.max(0, Number(item?.qty) || 0);
   if (marginScheme) return getInvoiceItemProfitCost(item, { includePurchaseGst: true });
+
+  // Older invoices can preserve exact sale-time purchase totals by supplier
+  // allocation without copying them into costOfGoods. Use the allocations
+  // only when they cover every sold unit and no line-level snapshot exists.
+  const hasLineCostSnapshot = [item?.profitCostOfGoods, item?.profitCostPerUnit, item?.buyCostBase, item?.costOfGoods, item?.buyPrice]
+    .some(value => hasAmount(value) && Number(value) > 0);
+  const allocatedCost = getCompleteSupplierAllocationCost(item);
+  if (!hasLineCostSnapshot && allocatedCost !== null) return allocatedCost;
 
   const units = item?.soldUnitRecords || [];
   if (units.length) {

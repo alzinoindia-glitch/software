@@ -4,6 +4,7 @@ import { hasInvoiceStockChanges, reconcileCustomerAfterInvoiceEdit } from '../ut
 import { applySaleDiscount, getSalePriceBreakdown, getSecondHandMarginBreakdown } from '../utils/gstPricing';
 import { getInvoiceProfitSummary } from '../utils/profitAccounting';
 import { getInvoiceSubtotalBeforeDiscount } from '../utils/invoiceTotals';
+import { formatSignedRupees } from '../utils/moneyFormatting';
 import { isImeiTrackedCategory } from '../utils/customTaxonomy';
 import { 
   FileText, 
@@ -860,8 +861,8 @@ export default function InvoicesHub({
                       </td>
 
                       {/* Profit */}
-                      <td style={{ padding: '0.75rem 0.5rem', textAlign: 'right', fontWeight: 700, fontFamily: 'var(--font-mono)', color: 'var(--status-green)' }}>
-                        {invoiceProfit === null ? 'Cost missing' : `${invoiceProfit >= 0 ? '+' : '-'}₹${Math.abs(invoiceProfit).toLocaleString()}`}
+                      <td style={{ padding: '0.75rem 0.5rem', textAlign: 'right', fontWeight: 700, fontFamily: 'var(--font-mono)', color: invoiceProfit === null || invoiceProfit >= 0 ? 'var(--status-green)' : 'var(--status-red)' }}>
+                        {invoiceProfit === null ? 'Cost missing' : formatSignedRupees(invoiceProfit)}
                       </td>
 
                       {/* Payment */}
