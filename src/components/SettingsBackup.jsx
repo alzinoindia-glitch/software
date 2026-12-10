@@ -1,5 +1,6 @@
 import { getLocalDateString } from '../utils/dateUtils';
 import React, { useEffect, useMemo, useState } from 'react';
+import * as XLSX from 'xlsx';
 import { 
   Database, 
   Download, 
@@ -47,6 +48,7 @@ export default function SettingsBackup({
   invoices, 
   setInvoices, 
   warrantyClaims = [],
+  cloudRecoveryDrafts = [],
   setWarrantyClaims,
   role = 'admin',
 }) {
@@ -381,7 +383,9 @@ export default function SettingsBackup({
       customers,
       suppliers,
       expenses,
-      invoices
+      invoices,
+      warrantyClaims,
+      cloudRecoveryDrafts
     };
 
     const dataStr = "data:text/json;charset=utf-8," + encodeURIComponent(JSON.stringify(backupData, null, 2));
@@ -392,6 +396,75 @@ export default function SettingsBackup({
     document.body.appendChild(downloadAnchor);
     downloadAnchor.click();
     downloadAnchor.remove();
+  };
+
+  const exportCollections = () => ({
+    'Shop Settings': [shopConfig],
+    Inventory: inventory,
+    'Used Purchases': usedPurchases,
+    'Repair Jobs': repairJobs,
+    Customers: customers,
+    Suppliers: suppliers,
+    Expenses: expenses,
+    Invoices: invoices,
+    'Warranty Claims': warrantyClaims,
+    'Sync Recovery': cloudRecoveryDrafts
+  });
+
+  const printableValue = (value, depth = 0) => {
+    if (value == null || typeof value !== 'object') return value == null ? '' : String(value);
+    if (Array.isArray(value)) return value.map(item => printableValue(item, depth + 1)).join('; ');
+    return Object.entries(value)
+      .filter(([key]) => !/(image|photo|qr.?code|base64)/i.test(key))
+      .map(([key, item]) => `${key}: ${depth > 1 && typeof item === 'object' ? '[details]' : printableValue(item, depth + 1)}`)
+      .join(' | ');
+  };
+
+  const downloadExcelExport = () => {
+    const workbook = XLSX.utils.book_new();
+    Object.entries(exportCollections()).forEach(([name, records]) => {
+      const rows = (Array.isArray(records) ? records : []).map(record => {
+        if (!record || typeof record !== 'object' || Array.isArray(record)) return { Value: printableValue(record) };
+        return Object.fromEntries(Object.entries(record)
+          .filter(([key]) => !/(image|photo|qr.?code|base64)/i.test(key))
+          .map(([key, value]) => [key, printableValue(value)]));
+      });
+      const sheet = XLSX.utils.json_to_sheet(rows.length ? rows : [{ Note: 'No records' }]);
+      XLSX.utils.book_append_sheet(workbook, sheet, name.slice(0, 31));
+    });
+    XLSX.writeFile(workbook, `ALZINO_ERP_EXPORT_${getLocalDateString()}.xlsx`);
+  };
+
+  const downloadPdfExport = () => {
+    const reportWindow = window.open('', '_blank');
+    if (!reportWindow) return;
+    const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
+    const sections = Object.entries(exportCollections()).map(([name, records]) => {
+      const rows = (Array.isArray(records) ? records : []).map((record, index) => {
+        const details = record && typeof record === 'object'
+          ? Object.entries(record).filter(([key]) => !/(image|photo|qr.?code|base64)/i.test(key)).map(([key, value]) => `${key}: ${printableValue(value)}`).join('\n')
+          : printableValue(record);
+        return `<tr><td>${index + 1}</td><td><pre>${escapeHtml(details)}</pre></td></tr>`;
+      }).join('') || '<tr><td colspan="2">No records</td></tr>';
+      return `<section><h2>${escapeHtml(name)}</h2><table><thead><tr><th>#</th><th>Record details</th></tr></thead><tbody>${rows}</tbody></table></section>`;
+    }).join('');
+    reportWindow.document.open();
+    reportWindow.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>ALZINO ERP Data Export</title><style>
+      body{font:12px Arial,sans-serif;color:#172923;margin:20px}h1{font-size:22px}h2{font-size:16px;margin:18px 0 6px}p{color:#52615b}table{width:100%;border-collapse:collapse}th,td{border:1px solid #cbd5d1;padding:6px;text-align:left;vertical-align:top}th{background:#e8f0ec}pre{white-space:pre-wrap;overflow-wrap:anywhere;font:10px Arial,sans-serif;margin:0}section{break-inside:auto}tr{break-inside:avoid}@media print{body{margin:12mm}h2{break-after:avoid}}
+      </style></head><body><h1>ALZINO ERP Data Export</h1><p>Generated ${escapeHtml(new Date().toLocaleString())}. Use your device’s Print menu and choose Save as PDF.</p>${sections}</body></html>`);
+    reportWindow.document.close();
+    reportWindow.focus();
+    reportWindow.print();
+  };
+
+  const downloadRecoveryCopies = () => {
+    const blob = new Blob([JSON.stringify({ exportedAt: new Date().toISOString(), recoveryCopies: cloudRecoveryDrafts }, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `ALZINO_SYNC_RECOVERY_${getLocalDateString()}.json`;
+    link.click();
+    URL.revokeObjectURL(url);
   };
 
   // 1-Click Offline Restore
@@ -412,6 +485,7 @@ export default function SettingsBackup({
               if (parsed.suppliers) setSuppliers(parsed.suppliers);
               if (parsed.expenses) setExpenses(parsed.expenses);
               if (parsed.invoices) setInvoices(parsed.invoices);
+              if (parsed.warrantyClaims) setWarrantyClaims?.(parsed.warrantyClaims);
               alert("Backup restored successfully!");
             }
           } else {
@@ -843,6 +917,16 @@ export default function SettingsBackup({
                 <span>1-Click Download Database Backup (.JSON)</span>
               </button>
 
+              <button type="button" onClick={downloadExcelExport} className="btn-secondary" style={{ justifyContent: 'center', padding: '0.75rem' }}>
+                <Download size={18} />
+                <span>Download Excel export (.xlsx)</span>
+              </button>
+
+              <button type="button" onClick={downloadPdfExport} className="btn-secondary" style={{ justifyContent: 'center', padding: '0.75rem' }}>
+                <Download size={18} />
+                <span>Export PDF / Print</span>
+              </button>
+
               <label 
                 className="btn-secondary"
                 style={{ justifyContent: 'center', padding: '0.75rem', cursor: 'pointer', textAlign: 'center' }}
@@ -858,6 +942,14 @@ export default function SettingsBackup({
               </label>
             </div>
           </div>
+
+          {cloudRecoveryDrafts.length > 0 && <section className="illoca-card" style={{ padding: '1rem' }}>
+            <h3 style={{ fontSize: '1rem', margin: '0 0 0.35rem' }}>Saved sync recovery copies</h3>
+            <p style={{ margin: '0 0 0.7rem', color: 'var(--text-secondary)', fontSize: '0.78rem' }}>Local copies are kept on this device and included in the Excel/PDF export list where applicable.</p>
+            <button type="button" className="btn-secondary" onClick={downloadRecoveryCopies} style={{ justifyContent: 'center', width: '100%' }}>
+              <Download size={16} /> Download recovery copies (.json)
+            </button>
+          </section>}
 
           <section className="illoca-card" style={{ padding: '1.25rem', borderTop: '3px solid var(--accent-primary)' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem', marginBottom: '0.45rem' }}>

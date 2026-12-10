@@ -350,14 +350,14 @@ const applyCloudSnapshotOrRestorePending = (orgId, key, cloudPayload, cloudVersi
   conflictedDomains.add(key);
   versionByScope.set(scopeKey(orgId, key), Number(cloudVersion || 0));
   lastCloudPayloads.set(scopeKey(orgId, key), serializePayload(cloudPayload));
-  emitCloudSyncStatus(key, 'conflict', `An unsynced ${key} update conflicts with newer cloud data. Choose which version to keep.`);
+  // Conflict resolution is handled automatically by the app. Keep this out of
+  // the client-facing sync warning UI; the local payload is archived first.
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent('alzino-cloud-sync-conflict', {
       detail: { key, localPayload: pendingData, cloudPayload, conflictKey }
     }));
   }
-  setter?.(localPayload);
-  return localPayload;
+  return cloudPayload;
 };
 
 export const pushCollectionToCloud = (key, data) => {
@@ -487,7 +487,8 @@ export const pushCollectionToCloud = (key, data) => {
         conflictedDomains.add(key);
         pendingCloudWrites.delete(key);
         clearPendingMarker(key);
-        emitCloudSyncStatus(key, 'conflict', `Cloud data changed on another device in ${key}. Review the conflict before syncing again.`);
+        // The app silently merges distinct records and keeps a local recovery
+        // copy for same-record edits, so don't surface a blocking conflict alert.
         window.dispatchEvent(new CustomEvent('alzino-cloud-sync-conflict', {
           detail: { key, localPayload: latestLocal, cloudPayload: latestPayload, conflictKey }
         }));
