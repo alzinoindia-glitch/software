@@ -1518,7 +1518,7 @@ export default function PosBilling({
               padding: '0 0.35rem 0.35rem 0',
               alignContent: 'start'
             }}>
-              {visibleProducts.map(prod => {
+              {visibleProducts.map(({ item: prod }) => {
                 const isOut = prod.stock <= 0;
                 const isLowStock = prod.stock > 0 && prod.stock <= (prod.lowStockThreshold || 2);
                 const inCartItem = cart.find(c => c.id === prod.id);
