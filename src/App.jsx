@@ -198,6 +198,18 @@ export default function App() {
   const [cloudHydrated, setCloudHydrated] = useState(false);
   const [cloudHydrationPending, setCloudHydrationPending] = useState(false);
   const [cloudSyncStatus, setCloudSyncStatus] = useState({});
+  const [cloudRecoveryDrafts, setCloudRecoveryDrafts] = useState(() => {
+    try {
+      return Object.keys(localStorage)
+        .filter(key => key.startsWith('ALZINO_ERP_SYNC_RECOVERY_'))
+        .map(key => {
+          try { return JSON.parse(localStorage.getItem(key)); } catch { return null; }
+        })
+        .filter(draft => draft?.key && draft?.payload != null);
+    } catch {
+      return [];
+    }
+  });
   const [productPolicyCleanupReady, setProductPolicyCleanupReady] = useState(false);
   const [cashierTargetPath, setCashierTargetPath] = useState(() => window.location.pathname);
   const [activeTab, setActiveTab] = useState(() => initialRoute.tab !== 'storefront' ? initialRoute.tab : 'dashboard');
@@ -473,18 +485,31 @@ export default function App() {
     const handleCloudConflict = (event) => {
       const { key, localPayload, conflictKey } = event.detail || {};
       if (!key || !setters[key]) return;
-      const keepLocal = window.confirm(
-        `This section changed on another device while you were editing. Press OK to keep this device's version and replace the newer cloud version. Choose Cancel to load the cloud version and discard this local edit.`
-      );
-      resolveCloudConflict(key);
-      if (keepLocal) {
+      const domain = key.replace(/_/g, '-').toLowerCase();
+      const savedAt = new Date().toISOString();
+      const recoveryKey = `ALZINO_ERP_SYNC_RECOVERY_${domain}_${Date.now()}`;
+      const recoveryDraft = { key, payload: localPayload, savedAt, storageKey: recoveryKey };
+      let recoverySaved = false;
+      try {
+        localStorage.setItem(recoveryKey, JSON.stringify(recoveryDraft));
+        recoverySaved = true;
+      } catch {}
+      if (recoverySaved) setCloudRecoveryDrafts(current => [...current, recoveryDraft]);
+
+      const choice = window.prompt(
+        `A newer cloud version is available for ${domain}. ${recoverySaved ? 'A recovery copy of this device’s version is saved on this browser.' : 'This device’s version could not be saved as a recovery copy.'}\n\nTo replace cloud data, type REPLACE CLOUD exactly.\nAny other answer or Cancel loads the latest cloud version.`,
+        ''
+      )?.trim().toUpperCase();
+      if (choice === 'REPLACE CLOUD') {
+        resolveCloudConflict(key);
         pushCollectionToCloud(key, localPayload);
       } else {
-        try { localStorage.removeItem(conflictKey); } catch {}
+        resolveCloudConflict(key);
         pullCollectionFromCloud(key, setters[key]).then(result => {
           if (!result.success) console.warn('[CloudSync] Could not reload after conflict:', result.reason || result.error);
         });
       }
+      if (recoverySaved && conflictKey) try { localStorage.removeItem(conflictKey); } catch {}
     };
     const handleTaxonomyUpdated = event => pushCollectionToCloud('CUSTOM_TAXONOMY', event.detail?.taxonomy || getCustomTaxonomy());
     const handleTechniciansUpdated = event => pushCollectionToCloud('CUSTOM_TECHNICIANS', event.detail?.technicians || getCustomTechnicians());
@@ -746,6 +771,26 @@ export default function App() {
   const lowStockCount = inventory.filter(i => i.stock <= i.lowStockThreshold).length;
   const pendingRepairsCount = repairJobs.filter(j => j.status !== 'Delivered').length;
 
+  const downloadCloudRecoveryDraft = draft => {
+    const blob = new Blob([JSON.stringify(draft, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `alzino-${draft.key.toLowerCase()}-recovery-${draft.savedAt.slice(0, 10)}.json`;
+    link.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const restoreCloudRecoveryDraft = draft => {
+    const confirmation = window.prompt(
+      `This will replace the current cloud ${draft.key.toLowerCase()} data with the saved recovery copy. The current cloud copy cannot be recovered from this action. Type REPLACE CLOUD to continue.`,
+      ''
+    );
+    if (confirmation?.trim().toUpperCase() !== 'REPLACE CLOUD') return;
+    resolveCloudConflict(draft.key);
+    pushCollectionToCloud(draft.key, draft.payload);
+  };
+
   // Keep the protected admin workspace out of the rendered tree until both
   // the invited account and its authenticator factor have been verified.
   if (portal === 'admin' && isAdminAuthModalOpen) {
@@ -812,6 +857,22 @@ export default function App() {
                   Sync now
                 </button>
               )}
+            </section>
+          )}
+
+          {cloudRecoveryDrafts.length > 0 && (portal === 'admin' || portal === 'cashier') && (
+            <section role="status" aria-live="polite" style={{ padding: '0.75rem 1rem', margin: '0.65rem 1.25rem 0', border: '1px solid var(--border-color)', borderRadius: 'var(--radius-md)', background: 'var(--surface-primary)', color: 'var(--text-primary)' }}>
+              <strong>Local sync recovery copies</strong>
+              <p style={{ margin: '0.35rem 0 0.65rem', color: 'var(--text-secondary)' }}>These copies stay on this browser and are not uploaded. Download one before changing or clearing browser data.</p>
+              <div style={{ display: 'grid', gap: '0.5rem' }}>
+                {cloudRecoveryDrafts.map(draft => (
+                  <div key={draft.storageKey || `${draft.key}-${draft.savedAt}`} style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                    <span>{draft.key.replace(/_/g, ' ')} · {new Date(draft.savedAt).toLocaleString()}</span>
+                    <button type="button" className="btn-secondary" onClick={() => downloadCloudRecoveryDraft(draft)}>Download recovery copy</button>
+                    <button type="button" className="btn-secondary" disabled={!cloudHydrated} onClick={() => restoreCloudRecoveryDraft(draft)}>Restore to cloud…</button>
+                  </div>
+                ))}
+              </div>
             </section>
           )}
 
