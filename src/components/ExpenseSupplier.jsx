@@ -1,5 +1,5 @@
 import { getLocalDateString } from '../utils/dateUtils';
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import { 
   Receipt, 
   Truck, 
@@ -165,6 +165,8 @@ export default function ExpenseSupplier({
 
   // Stock Purchase Inward state
   const [showInwardModal, setShowInwardModal] = useState(false);
+  const [isSavingInward, setIsSavingInward] = useState(false);
+  const stockInwardSubmittingRef = useRef(false);
   const [selectedSupplierId, setSelectedSupplierId] = useState('');
   const [detectedSupplierDraft, setDetectedSupplierDraft] = useState(null);
   const [inwardItems, setInwardItems] = useState([newInwardLine()]);
@@ -504,6 +506,10 @@ export default function ExpenseSupplier({
 
   const handleStockInward = async (e) => {
     e.preventDefault();
+    if (stockInwardSubmittingRef.current) return;
+    stockInwardSubmittingRef.current = true;
+    setIsSavingInward(true);
+    try {
     const supplier = selectedInwardSupplier;
     if (!supplier || !inwardItems.length) return;
     const validLines = inwardItems.map((line, index) => {
@@ -592,6 +598,7 @@ export default function ExpenseSupplier({
       const cost = getPurchaseCostBreakdown(line.unitCost, gstRate, line.unitCostIncludesGst);
       return {
       productId: line.productId,
+      lineId: line.id,
       productName: line.product.name,
       brand: line.product.brand || '',
       quantity: line.quantity,
@@ -777,6 +784,10 @@ export default function ExpenseSupplier({
     setInwardInvoiceNumber('');
     setInwardDate(getLocalDateString());
     setSupplierReorderLines([]);
+    } finally {
+      stockInwardSubmittingRef.current = false;
+      setIsSavingInward(false);
+    }
   };
 
   const handleOpenSupplierBill = async attachment => {
@@ -1698,8 +1709,8 @@ export default function ExpenseSupplier({
 
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.75rem' }}>
               <button type="button" onClick={() => { setShowInwardModal(false); setEditingBillId(''); }} className="btn-outline">Cancel</button>
-              <button type="submit" className="btn-primary" style={{ padding: '0.65rem 1.4rem' }}>
-                {editingBillId ? 'Save Bill Changes' : 'Inward to Stock'}
+              <button type="submit" className="btn-primary" disabled={isSavingInward} style={{ padding: '0.65rem 1.4rem' }}>
+                {isSavingInward ? 'Saving…' : editingBillId ? 'Save Bill Changes' : 'Inward to Stock'}
               </button>
             </div>
           </form>

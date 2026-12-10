@@ -22,6 +22,7 @@ const CustomerStorefront = lazy(() => import('./components/CustomerStorefront'))
 const ProductScanDetailsModal = lazy(() => import('./components/ProductScanDetailsModal'));
 import { findProductFromScan, STANDARD_PRODUCT_TERMS_PRESETS, normalizeProductTerms } from './utils/productTerms';
 import { applyCustomTaxonomy, applyCustomTechnicians, getCustomTaxonomy, getCustomTechnicians } from './utils/customTaxonomy';
+import { mergeCloudPayloads } from './utils/mergeCloudPayloads';
 import { 
   pullAllFromCloud, 
   pushCollectionToCloud, 
@@ -496,33 +497,7 @@ export default function App() {
         recoverySaved = true;
       } catch {}
       if (recoverySaved) setCloudRecoveryDrafts(current => [...current, recoveryDraft]);
-      const mergeValues = (cloud, local) => {
-        if (Array.isArray(cloud) && Array.isArray(local)) {
-          const getId = item => item && typeof item === 'object' && (item.id ?? item.invoiceNo ?? item.jobId ?? item.voucherNo ?? item.claimId ?? item.code);
-          const cloudById = new Map(cloud.map((item, index) => [getId(item) == null ? `cloud:${index}` : String(getId(item)), item]));
-          const localOnly = [];
-          for (const [index, item] of local.entries()) {
-            const id = getId(item);
-            const stableId = id == null ? `local:${index}` : String(id);
-            if (!cloudById.has(stableId)) localOnly.push(item);
-            else if (id != null && item && typeof item === 'object' && !Array.isArray(item)) {
-              cloudById.set(stableId, mergeValues(cloudById.get(stableId), item));
-            }
-          }
-          return [...cloudById.values(), ...localOnly];
-        }
-        if (cloud && local && typeof cloud === 'object' && typeof local === 'object' && !Array.isArray(cloud) && !Array.isArray(local)) {
-          const merged = { ...local, ...cloud };
-          for (const field of Object.keys(local)) {
-            if (Object.prototype.hasOwnProperty.call(cloud, field)) merged[field] = mergeValues(cloud[field], local[field]);
-          }
-          return merged;
-        }
-        // A shared scalar value is ambiguous without a common base snapshot.
-        // Keep the latest cloud value and retain the full local payload above.
-        return cloud === undefined ? local : cloud;
-      };
-      const merged = mergeValues(cloudPayload, localPayload);
+      const merged = mergeCloudPayloads(cloudPayload, localPayload);
       resolveCloudConflict(key);
       setters[key](merged);
       pushCollectionToCloud(key, merged);
