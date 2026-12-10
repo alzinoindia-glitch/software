@@ -567,6 +567,26 @@ export default function ExpenseSupplier({
       if (matchedProduct) return { ...normalizeSupplierLineIdentifiers(line, isImeiTrackedCategory(matchedProduct.category)), productId: matchedProduct.id, isNewProduct: false, quantity, unitCost, product: matchedProduct };
       return { ...normalizeSupplierLineIdentifiers(line, isImeiTrackedCategory(proposedProduct.category)), productId: proposedProduct.id, quantity, unitCost, product: proposedProduct };
     });
+    const existingSupplier = supplier;
+    const existingBill = editingBillId ? existingSupplier?.purchaseBills?.find(bill => bill.id === editingBillId) : null;
+    if (editingBillId && (!existingBill || role !== 'admin')) return;
+    const invoiceNumber = inwardInvoiceNumber.trim() || existingBill?.invoiceNumber || `SUP-${Date.now().toString().slice(-6)}`;
+    const billId = editingBillId || `BILL-${Date.now()}`;
+    const normalizedInvoiceNumber = normalizeSupplierInvoiceNumber(invoiceNumber);
+    const supplierIdentity = String(existingSupplier?.gstin || '').replace(/[^a-z0-9]/gi, '').toUpperCase();
+    const duplicateEntry = suppliers.flatMap(record => (record.purchaseBills || []).map(bill => ({ supplier: record, bill })))
+      .find(({ supplier: record, bill }) => {
+        if (bill.id === billId || normalizeSupplierInvoiceNumber(bill.invoiceNumber) !== normalizedInvoiceNumber) return false;
+        const sameSupplier = supplierIdentity
+          ? String(record.gstin || '').replace(/[^a-z0-9]/gi, '').toUpperCase() === supplierIdentity
+          : String(record.id) === String(existingSupplier?.id || selectedSupplierId);
+        return sameSupplier;
+      });
+    if (duplicateEntry) {
+      const oldBill = duplicateEntry.bill;
+      alert(`Already added: ${oldBill.invoiceNumber || oldBill.id}${oldBill.date ? ` · ${oldBill.date}` : ''} · ₹${Number(oldBill.totalAmount || 0).toLocaleString('en-IN')}. No stock was changed.`);
+      return;
+    }
     if (validLines.some(line => !line.product || (line.isNewProduct && (!line.product.name || !getSupplierDraftCategory(line))) || !Number.isInteger(line.quantity) || line.quantity < 1 || !Number.isFinite(line.unitCost) || line.unitCost <= 0)) {
       alert('Choose an inventory product or enter a name and category for each new product, then enter a valid quantity and unit cost.');
       return;
@@ -584,9 +604,6 @@ export default function ExpenseSupplier({
       alert('A bill line has more identifiers than received units. Check the spreadsheet quantity and serial/IMEI columns.');
       return;
     }
-    const existingSupplier = supplier;
-    const existingBill = editingBillId ? existingSupplier?.purchaseBills?.find(bill => bill.id === editingBillId) : null;
-    if (editingBillId && (!existingBill || role !== 'admin')) return;
     const oldBillIdentifiers = new Set((existingBill?.lines || []).flatMap(line => getSupplierLineIdentifiers(line, isImeiTrackedCategory(inventory.find(item => String(item.id) === String(line.productId))?.category)).map(value => String(value).trim().toLowerCase())));
     const existingIdentifiers = inventory.flatMap(item => [
       ...(item.units || []).filter(unit => unit.supplierBillId !== editingBillId).flatMap(unit => [unit.imei1, unit.imei2, unit.imei, unit.serialNumber]),
@@ -598,23 +615,6 @@ export default function ExpenseSupplier({
       const issue = validateSupplierLineIdentifiers({ line, quantity: line.quantity, imeiTracked: trackedByImei, existingIdentifiers: [...existingIdentifiers, ...seenBillIdentifiers] });
       if (issue) { alert(`${line.product.name}: ${issue}`); return; }
       getSupplierLineIdentifiers(line, trackedByImei).forEach(value => seenBillIdentifiers.add(String(value).trim().toLowerCase()));
-    }
-    const invoiceNumber = inwardInvoiceNumber.trim() || existingBill?.invoiceNumber || `SUP-${Date.now().toString().slice(-6)}`;
-    const billId = editingBillId || `BILL-${Date.now()}`;
-    const normalizedInvoiceNumber = normalizeSupplierInvoiceNumber(invoiceNumber);
-    const supplierIdentity = String(existingSupplier?.gstin || '').replace(/[^a-z0-9]/gi, '').toUpperCase();
-    const duplicateEntry = suppliers.flatMap(record => (record.purchaseBills || []).map(bill => ({ supplier: record, bill })))
-      .find(({ supplier: record, bill }) => {
-        if (bill.id === billId || normalizeSupplierInvoiceNumber(bill.invoiceNumber) !== normalizedInvoiceNumber) return false;
-        const sameSupplier = supplierIdentity
-          ? String(record.gstin || '').replace(/[^a-z0-9]/gi, '').toUpperCase() === supplierIdentity
-          : String(record.id) === String(existingSupplier?.id || selectedSupplierId);
-        return sameSupplier;
-      });
-    if (duplicateEntry) {
-      const oldBill = duplicateEntry.bill;
-      alert(`Already added: ${oldBill.invoiceNumber || oldBill.id}${oldBill.date ? ` · ${oldBill.date}` : ''} · ₹${Number(oldBill.totalAmount || 0).toLocaleString('en-IN')}. No stock was changed.`);
-      return;
     }
     const billLines = validLines.map(line => {
       const gstRate = productGstRate(line.product);
