@@ -35,7 +35,7 @@ const getLineSaleBreakdown = (item, invoice) => {
   return getSalePriceBreakdown(gross, 1, gstRate, includesGst, isGst);
 };
 
-const hasRecordedPurchaseCost = (item, invoice) => hasValue(item?.profitCostOfGoods)
+const hasRecordedPurchaseCost = (item, _invoice) => hasValue(item?.profitCostOfGoods)
   || hasValue(item?.profitCostPerUnit)
   || hasValue(item?.buyCostBase)
   || hasValue(item?.costOfGoods)
@@ -43,8 +43,10 @@ const hasRecordedPurchaseCost = (item, invoice) => hasValue(item?.profitCostOfGo
     || hasValue(unit?.purchaseCostEntered)
     || hasValue(unit?.unitRecord?.purchaseCost)
     || hasValue(unit?.unitRecord?.purchaseCostEntered))
-  || (hasValue(item?.buyPrice) && (invoice?.isNonGst || item?.buyPriceIncludesGst === false
-    || (hasValue(item?.purchaseGstRate) && item?.buyPriceIncludesGst === true)));
+  // `buyPrice` on an invoice line is the sale-time cost snapshot. When legacy
+  // GST metadata is absent, keep it as gross cost (no ITC deduction) rather
+  // than hiding known cost or borrowing today's inventory price.
+  || hasValue(item?.buyPrice);
 
 const isMarginSchemeLine = (item, invoice, itemCount) => item?.isUsedMobileMarginScheme === true
   || (invoice?.isUsedMobileMarginScheme === true && (
@@ -65,7 +67,30 @@ export const getInvoiceProfitSummary = (invoice = {}) => {
   const discount = invoice.discountIncludedInTaxBreakdown === true
     ? 0
     : Math.min(grossBeforeDiscount, Math.max(0, amount(invoice.discount)));
-  const lines = applySaleDiscount(sourceLines, discount).map((line, index) => {
+  const storedTaxTotal = ['cgstTotal', 'sgstTotal', 'igstTotal']
+    .filter(key => hasValue(invoice[key]))
+    .reduce((sum, key) => sum + Math.max(0, amount(invoice[key])), 0);
+  const sourceTaxTotal = sourceLines.reduce((sum, line) => sum + line.gst, 0);
+  const storedTaxMatchesLines = ['cgstTotal', 'sgstTotal', 'igstTotal'].some(key => hasValue(invoice[key]))
+    && Math.abs(storedTaxTotal - sourceTaxTotal) <= 0.02;
+  const legacyDiscountTotalsReconcile = hasValue(invoice.grandTotal)
+    && discount <= sourceLines.reduce((sum, line) => sum + line.taxable, 0)
+    && Math.abs(amount(invoice.grandTotal) - (grossBeforeDiscount - discount)) <= 0.03;
+  const discountOutsideTaxBreakdown = invoice.discountIncludedInTaxBreakdown !== true
+    && discount > 0
+    && storedTaxMatchesLines
+    && legacyDiscountTotalsReconcile;
+  const discountedLines = discountOutsideTaxBreakdown
+    ? (() => {
+      const grossTotal = sourceLines.reduce((sum, line) => sum + line.gross, 0);
+      return sourceLines.map(line => {
+        const lineDiscount = grossTotal > 0 ? discount * line.gross / grossTotal : 0;
+        const taxable = roundMoney(Math.max(0, line.taxable - lineDiscount));
+        return { ...line, taxable, gross: roundMoney(taxable + line.gst) };
+      });
+    })()
+    : applySaleDiscount(sourceLines, discount);
+  const lines = discountedLines.map((line, index) => {
     const item = items[index];
     const costKnown = hasRecordedPurchaseCost(item, invoice);
     const marginScheme = isMarginSchemeLine(item, invoice, items.length);

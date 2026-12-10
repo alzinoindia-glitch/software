@@ -111,6 +111,23 @@ test('keeps unknown profit unknown when neither a cost nor a saved profit exists
   assert.equal(summary.marginPct, null);
 });
 
+test('uses ALZ-INV-0257 sale-time cost and keeps its saved legacy GST totals', () => {
+  const summary = getInvoiceProfitSummary({
+    invoiceNo: 'ALZ-INV-0257',
+    grandTotal: 449.82,
+    discount: 375,
+    cgstTotal: 62.91,
+    sgstTotal: 62.91,
+    items: [{ qty: 1, total: 824.82, taxable: 699, gstRate: 18, buyPrice: 90 }]
+  });
+
+  assert.equal(summary.cost, 90);
+  assert.equal(summary.costCoverageComplete, true);
+  assert.equal(summary.revenue, 324);
+  assert.equal(summary.profit, 234);
+  assert.equal(summary.lines[0].gst, 125.82);
+});
+
 test('recalculates a GST invoice from taxable sales and recoverable purchase GST without mutation', () => {
   const invoice = {
     totalProfit: 5432.21,
