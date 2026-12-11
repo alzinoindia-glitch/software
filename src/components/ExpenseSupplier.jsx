@@ -19,6 +19,7 @@ import { getSupplierBillDocument, saveSupplierBillDocument } from '../utils/supp
 import { getPurchaseCostBreakdown, getSalePriceBreakdown } from '../utils/gstPricing';
 import { countUniqueSupplierBills, getNetSupplierAllocations } from '../utils/supplierAccounting';
 import { applySupplierPayment } from '../utils/supplierPayments';
+import { applySupplierBillInventoryUpdate, getSupplierBillBalancePayable, getSupplierBillFinancialFields } from '../utils/supplierBillMode';
 import { findMatchingInventoryVariant } from '../utils/inventoryVariantMatch';
 import { parseSupplierOcrRows, parseSupplierPdfPages, supplierPdfOcrWordsToItems } from '../utils/supplierPdfParser';
 import { getSupplierLineIdentifiers, normalizeSupplierLineIdentifiers, parseSupplierIdentifierList, validateSupplierLineIdentifiers } from '../utils/supplierIdentifiers';
@@ -176,6 +177,7 @@ export default function ExpenseSupplier({
   // Stock Purchase Inward state
   const [showInwardModal, setShowInwardModal] = useState(false);
   const [isSavingInward, setIsSavingInward] = useState(false);
+  const [recordHistoryOnly, setRecordHistoryOnly] = useState(false);
   const stockInwardSubmittingRef = useRef(false);
   const [selectedSupplierId, setSelectedSupplierId] = useState('');
   const [detectedSupplierDraft, setDetectedSupplierDraft] = useState(null);
@@ -319,6 +321,7 @@ export default function ExpenseSupplier({
 
   const editSupplierBill = (supplierId, bill) => {
     if (role !== 'admin') return;
+    setRecordHistoryOnly(false);
     const lines = (bill.lines?.length ? bill.lines : [{
       productId: bill.productId, productName: bill.productName, quantity: bill.quantity, unitCost: bill.unitCost,
       identifiers: bill.identifiers || [], imei1Values: bill.imei1Values || [], imei2Values: bill.imei2Values || []
@@ -592,7 +595,7 @@ export default function ExpenseSupplier({
       alert('Choose an inventory product or enter a name and category for each new product, then enter a valid quantity and unit cost.');
       return;
     }
-    if (validLines.some(line => !Number.isFinite(Number(line.sellPrice)) || Number(line.sellPrice) <= 0)) {
+    if (!recordHistoryOnly && validLines.some(line => !Number.isFinite(Number(line.sellPrice)) || Number(line.sellPrice) <= 0)) {
       alert('Enter a selling price for every bill product. Existing products are prefilled; new products need a price before they can be added to inventory.');
       return;
     }
@@ -600,13 +603,13 @@ export default function ExpenseSupplier({
       alert('Choose whether GST is already included in each purchase cost before adding the bill.');
       return;
     }
-    validLines.filter(line => line.isNewProduct).forEach(line => saveCustomCategory(line.product.category));
+    if (!recordHistoryOnly) validLines.filter(line => line.isNewProduct).forEach(line => saveCustomCategory(line.product.category));
     if (validLines.some(line => line.identifiers.length > line.quantity || line.imei1Values.length > line.quantity || line.imei2Values.length > line.quantity)) {
       alert('A bill line has more identifiers than received units. Check the spreadsheet quantity and serial/IMEI columns.');
       return;
     }
     const oldBillIdentifiers = new Set((existingBill?.lines || []).flatMap(line => getSupplierLineIdentifiers(line, isImeiTrackedCategory(inventory.find(item => String(item.id) === String(line.productId))?.category)).map(value => String(value).trim().toLowerCase())));
-    const existingIdentifiers = inventory.flatMap(item => [
+    const existingIdentifiers = recordHistoryOnly ? [] : inventory.flatMap(item => [
       ...(item.units || []).filter(unit => unit.supplierBillId !== editingBillId).flatMap(unit => [unit.imei1, unit.imei2, unit.imei, unit.serialNumber]),
       ...(item.imeis || []), ...(item.serialNumbers || [])
     ]).filter(value => value && !oldBillIdentifiers.has(String(value).trim().toLowerCase()));
@@ -685,8 +688,7 @@ export default function ExpenseSupplier({
       quantity: billLines.reduce((sum, line) => sum + line.quantity, 0),
       unitCost: billLines.length === 1 ? billLines[0].unitCost : undefined,
       totalAmount: billTotal,
-      paidAmount: Number(existingBill?.paidAmount || 0),
-      balanceDue: Math.max(0, billTotal - Number(existingBill?.paidAmount || 0)),
+      ...getSupplierBillFinancialFields({ historyOnly: recordHistoryOnly, totalAmount: billTotal, existingBill }),
       lines: billLines,
       attachment: inwardDocument ? { id: attachmentId, name: inwardDocument.name, type: inwardDocument.type, size: inwardDocument.size } : existingBill?.attachment || null
     };
@@ -724,7 +726,7 @@ export default function ExpenseSupplier({
         supplierPurchases: [{ supplierId: selectedSupplierId, supplierName: supplier?.name || '', billId, invoiceNumber, date: inwardDate, recordedAt: new Date().toISOString(), quantity: line.quantity, unitCost: purchaseCost.gross, unitCostEntered: line.unitCost, unitCostIncludesGst: Boolean(line.unitCostIncludesGst), gstRate: productGstRate(line.product) }]
       };
     });
-    setInventory(prev => [...newInventoryProducts, ...prev.map(item => {
+    setInventory(prev => applySupplierBillInventoryUpdate(prev, recordHistoryOnly, currentInventory => [...newInventoryProducts, ...currentInventory.map(item => {
       const oldLines = existingBill ? (existingBill.lines?.length ? existingBill.lines : [{ productId: existingBill.productId, quantity: existingBill.quantity, unitCost: existingBill.unitCost, identifiers: [] }]) : [];
       const previousQty = oldLines.filter(line => String(line.productId) === String(item.id)).reduce((sum, line) => sum + Number(line.quantity || 0), 0);
       const received = billLines.filter(line => String(line.productId) === String(item.id));
@@ -783,13 +785,13 @@ export default function ExpenseSupplier({
         units: [...existingUnits, ...addedUnits],
         supplierPurchases: [...(item.supplierPurchases || []).filter(purchase => purchase.billId !== billId), ...(addedQty ? [{ supplierId: selectedSupplierId, supplierName: supplier?.name || '', billId, invoiceNumber, date: inwardDate, recordedAt: new Date().toISOString(), quantity: addedQty, unitCost: totalReceived / addedQty, unitCostEntered: latestReceived.unitCostEntered, unitCostIncludesGst: latestReceived.unitCostIncludesGst, gstRate: latestReceived.gstRate }] : [])]
       };
-    })]);
+    })]));
 
     setSuppliers(prev => {
       const supplierExists = prev.some(item => String(item.id) === String(selectedSupplierId));
       const updatedSupplier = {
         ...supplier,
-        balancePayable: Math.max(0, (Number(supplier.balancePayable) || 0) + (billTotal - Number(existingBill?.paidAmount || 0)) - Number(existingBill?.balanceDue ?? Math.max(0, Number(existingBill?.totalAmount || 0) - Number(existingBill?.paidAmount || 0)))),
+        balancePayable: getSupplierBillBalancePayable({ historyOnly: recordHistoryOnly, currentBalance: supplier.balancePayable, totalAmount: billTotal, existingBill }),
         purchaseBills: existingBill ? (supplier.purchaseBills || []).map(previous => previous.id === billId ? bill : previous) : [bill, ...(supplier.purchaseBills || [])]
       };
       return supplierExists
@@ -797,9 +799,12 @@ export default function ExpenseSupplier({
         : [{ ...updatedSupplier, balancePayable: bill.balanceDue, payments: updatedSupplier.payments || [] }, ...prev];
     });
 
-    alert(existingBill ? `Updated supplier bill ${invoiceNumber}. Stock and payable totals were adjusted.` : `Received ${bill.quantity} units from ${supplier?.name || 'supplier'} and recorded bill ${invoiceNumber}.`);
+    alert(recordHistoryOnly
+      ? `Recorded historical supplier bill ${invoiceNumber}. Stock, product prices, and payable balances were left unchanged; payment is marked unverified.`
+      : existingBill ? `Updated supplier bill ${invoiceNumber}. Stock and payable totals were adjusted.` : `Received ${bill.quantity} units from ${supplier?.name || 'supplier'} and recorded bill ${invoiceNumber}.`);
     setShowInwardModal(false);
     setEditingBillId('');
+    setRecordHistoryOnly(false);
     setInwardItems([newInwardLine()]);
     setInwardDocument(null);
     setDetectedSupplierDraft(null);
@@ -929,6 +934,7 @@ export default function ExpenseSupplier({
   }, [invoices, inventory]);
   const openInwardForSupplier = (supplierId, draftLines = []) => {
     setEditingBillId('');
+    setRecordHistoryOnly(false);
     setDetectedSupplierDraft(null);
     setSelectedSupplierId(supplierId || '');
     setInwardItems(draftLines.length ? draftLines.map(draft => {
@@ -1501,7 +1507,7 @@ export default function ExpenseSupplier({
           <form onSubmit={handleStockInward} className="illoca-card animate-fade-in supplier-inward-dialog" style={{ width: 'min(1800px, calc(100vw - 0.5rem))', maxWidth: 'min(1800px, calc(100vw - 0.5rem))', flex: '0 0 min(1800px, calc(100vw - 0.5rem))', boxSizing: 'border-box', maxHeight: '92vh', overflowY: 'auto', padding: '1.5rem', background: 'var(--surface-primary)' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.25rem', borderBottom: '1px solid var(--border-color)', paddingBottom: '0.75rem' }}>
               <h3 style={{ fontSize: '1.2rem' }}>{editingBillId ? 'Edit Supplier Bill & Stock Inward' : 'Purchase Stock Inward (From Supplier)'}</h3>
-              <button type="button" onClick={() => { setShowInwardModal(false); setEditingBillId(''); }} className="btn-outline" aria-label="Close stock inward form" style={{ padding: '0.2rem 0.5rem', color: 'var(--status-red)', borderColor: 'rgba(188, 67, 58, 0.45)' }}>✕</button>
+              <button type="button" onClick={() => { setShowInwardModal(false); setEditingBillId(''); setRecordHistoryOnly(false); }} className="btn-outline" aria-label="Close stock inward form" style={{ padding: '0.2rem 0.5rem', color: 'var(--status-red)', borderColor: 'rgba(188, 67, 58, 0.45)' }}>✕</button>
             </div>
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem', marginBottom: '1.25rem' }}>
@@ -1543,6 +1549,18 @@ export default function ExpenseSupplier({
                   <input type="date" value={inwardDate} onChange={e => setInwardDate(e.target.value)} required className="input-field" />
                 </div>
               </div>
+
+              {role === 'admin' && !editingBillId && <div className="illoca-card" style={{ padding: '0.75rem', background: 'var(--bg-main)' }}>
+                <label style={{ display: 'flex', alignItems: 'flex-start', gap: 8, fontWeight: 700, fontSize: '0.78rem' }}>
+                  <input type="checkbox" checked={recordHistoryOnly} onChange={event => setRecordHistoryOnly(event.target.checked)} />
+                  Record a past purchase bill without changing inventory
+                </label>
+                <div style={{ margin: '0.35rem 0 0 1.55rem', color: 'var(--text-secondary)', fontSize: '0.7rem', lineHeight: 1.4 }}>
+                  {recordHistoryOnly
+                    ? 'Saves supplier bill details only. Does not add stock, change product costs or selling prices, or create a payable; payment status is marked unverified.'
+                    : 'Use this for new stock receipts. To enter a historical bill for products already in inventory, turn this on first.'}
+                </div>
+              </div>}
 
               <div className="illoca-card" onDragOver={event => event.preventDefault()} onDrop={event => { event.preventDefault(); handleBillFile(event.dataTransfer.files?.[0]); }} style={{ padding: '0.85rem', border: '1px dashed var(--border-color)', background: 'var(--bg-main)' }}>
                 <label style={{ fontSize: '0.75rem', fontWeight: 700, display: 'block', marginBottom: '0.35rem' }}>Supplier bill file (PDF, Excel, or CSV)</label>
@@ -1705,7 +1723,7 @@ export default function ExpenseSupplier({
                     </div>
                     <div>
                       <label style={{ fontSize: '0.7rem', fontWeight: 600 }}>Selling price ₹</label>
-                      <input type="number" min="0.01" step="0.01" required value={line.sellPrice || (!line.isNewProduct ? inventory.find(product => String(product.id) === String(line.productId))?.sellPrice || '' : '')} onChange={event => updateInwardLine(line.id, { sellPrice: event.target.value })} placeholder="e.g. 150" className="input-field" aria-label={`Selling price for product ${index + 1}`} />
+                      <input type="number" min="0.01" step="0.01" required={!recordHistoryOnly} value={line.sellPrice || (!line.isNewProduct ? inventory.find(product => String(product.id) === String(line.productId))?.sellPrice || '' : '')} onChange={event => updateInwardLine(line.id, { sellPrice: event.target.value })} placeholder="e.g. 150" className="input-field" aria-label={`Selling price for product ${index + 1}`} />
                       <label style={{ display: 'flex', alignItems: 'center', gap: 4, marginTop: 4, fontSize: '0.62rem', color: 'var(--text-secondary)' }}>
                         <input type="checkbox" checked={line.sellPriceIncludesGst !== false} onChange={event => updateInwardLine(line.id, { sellPriceIncludesGst: event.target.checked })} />
                         Selling price already includes GST
@@ -1732,9 +1750,9 @@ export default function ExpenseSupplier({
             </div>
 
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.75rem' }}>
-              <button type="button" onClick={() => { setShowInwardModal(false); setEditingBillId(''); }} className="btn-outline">Cancel</button>
+              <button type="button" onClick={() => { setShowInwardModal(false); setEditingBillId(''); setRecordHistoryOnly(false); }} className="btn-outline">Cancel</button>
               <button type="submit" className="btn-primary" disabled={isSavingInward} style={{ padding: '0.65rem 1.4rem' }}>
-                {isSavingInward ? 'Saving…' : editingBillId ? 'Save Bill Changes' : 'Inward to Stock'}
+                {isSavingInward ? 'Saving…' : editingBillId ? 'Save Bill Changes' : recordHistoryOnly ? 'Record Bill Only' : 'Inward to Stock'}
               </button>
             </div>
           </form>
