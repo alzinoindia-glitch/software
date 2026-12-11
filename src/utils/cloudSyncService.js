@@ -5,6 +5,7 @@ import { clearAllProductImages, syncAllProductImagesToCloud, getPublishedProduct
 import { getProductSellingPrice } from './storefrontProductRules';
 import { sanitizePublicSpecifications } from './productSpecifications';
 import { resolveCloudSnapshot } from './cloudSyncSnapshot';
+import { prepareCloudOverwrite } from './cloudRecovery';
 
 const STORE_STATE_TABLE = 'store_state';
 
@@ -59,6 +60,21 @@ const compactCloudPayload = (key, payload) => {
   const defaultAccount = (payload.upiAccounts || []).find(account => account?.isDefault) || payload.upiAccounts?.[0];
   if (!defaultAccount?.qrCodeImage || payload.qrCodeImage !== defaultAccount.qrCodeImage) return payload;
   return { ...payload, qrCodeImage: null };
+};
+const preserveBeforeCloudOverwrite = (key, localPayload, cloudPayload) => {
+  const result = prepareCloudOverwrite({
+    key,
+    localPayload: compactCloudPayload(key, localPayload),
+    cloudPayload: compactCloudPayload(key, cloudPayload)
+  });
+  if (!result.canOverwrite) {
+    emitCloudSyncStatus(key, 'paused', `This device could not save a recovery copy of ${key}. Its local data was kept; free device storage and retry cloud sync.`);
+    return false;
+  }
+  if (result.recoveryDraft && typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('alzino-cloud-recovery-copy-saved', { detail: result.recoveryDraft }));
+  }
+  return true;
 };
 const knownDomainsStorageKey = orgId => `ALZINO_ERP_CLOUD_DOMAINS_${orgId}`;
 
@@ -317,6 +333,7 @@ const applyCloudSnapshotOrRestorePending = (orgId, key, cloudPayload, cloudVersi
     clearPendingMarker(key);
   }
   if (!marker || localPayload == null) {
+    if (!marker && localPayload != null && !preserveBeforeCloudOverwrite(key, localPayload, cloudPayload)) return localPayload;
     clearPendingMarker(key);
     setter?.(cloudPayload);
     return cloudPayload;
@@ -326,6 +343,10 @@ const applyCloudSnapshotOrRestorePending = (orgId, key, cloudPayload, cloudVersi
   const serializedPending = serializePayload(pendingData);
   const resolution = resolveCloudSnapshot({ marker, localPayload: pendingData, cloudPayload, cloudVersion });
   if (resolution.action === 'use-cloud') {
+    if (!preserveBeforeCloudOverwrite(key, pendingData, cloudPayload)) {
+      setter?.(localPayload);
+      return localPayload;
+    }
     clearPendingMarker(key);
     setter?.(cloudPayload);
     return cloudPayload;
@@ -754,6 +775,9 @@ export const subscribeRealtimeSync = (setters = {}) => {
         if (!key || !setters[key]) return;
         const scope = scopeKey(orgId, key);
         if (payload.eventType === 'DELETE') {
+          let localPayload = null;
+          try { localPayload = JSON.parse(localStorage.getItem(`ALZINO_ERP_${key}`) || 'null'); } catch {}
+          if (!preserveBeforeCloudOverwrite(key, localPayload, [])) return;
           rememberCloudDomain(orgId, key);
           pendingCloudWrites.delete(key);
           clearPendingMarker(key);
