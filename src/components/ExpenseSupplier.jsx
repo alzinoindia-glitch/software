@@ -25,6 +25,7 @@ import { findMatchingInventoryVariant } from '../utils/inventoryVariantMatch';
 import { parseSupplierOcrRows, parseSupplierPdfPages, supplierPdfOcrWordsToItems } from '../utils/supplierPdfParser';
 import { getSupplierLineIdentifiers, normalizeSupplierLineIdentifiers, parseSupplierIdentifierList, validateSupplierLineIdentifiers } from '../utils/supplierIdentifiers';
 import { findDuplicateSupplier, normalizeSupplierName, normalizeSupplierPhone, validateSupplierDetails } from '../utils/supplierIdentity';
+import { mapHistoricalSupplierBillLines, suggestHistoricalBillProductMappings } from '../utils/supplierHistoryMapping';
 
 const newInwardLine = () => ({ id: `LINE-${Date.now()}-${Math.random()}`, productId: '', quantity: '1', unitCost: '', unitCostIncludesGst: null, sellPrice: '', sellPriceIncludesGst: true, billGstRate: null, isNewProduct: false, newProductName: '', newProductCategory: '', newProductCategoryCustom: '', newProductBrand: '', newProductHsn: '', newProductMrp: '', newProductGstRate: '', identifiers: [], imei1Values: [], imei2Values: [] });
 const getSupplierDraftCategory = line => line?.newProductCategory === '__add_custom__'
@@ -187,6 +188,9 @@ export default function ExpenseSupplier({
   const [supplierPaymentMode, setSupplierPaymentMode] = useState('Cash');
   const [supplierPaymentReference, setSupplierPaymentReference] = useState('');
   const [supplierPaymentNote, setSupplierPaymentNote] = useState('');
+  const [historicalMapping, setHistoricalMapping] = useState(null);
+  const [historicalMappingChoices, setHistoricalMappingChoices] = useState({});
+  const [historicalMappingSearches, setHistoricalMappingSearches] = useState({});
   const selectedInwardSupplier = suppliers.find(supplier => String(supplier.id) === String(selectedSupplierId))
     || (detectedSupplierDraft && String(detectedSupplierDraft.id) === String(selectedSupplierId) ? detectedSupplierDraft : null);
 
@@ -331,6 +335,37 @@ export default function ExpenseSupplier({
     setInwardDocument(null);
     setInwardGstHint(null);
     setShowInwardModal(true);
+  };
+
+  const openHistoricalMapping = (supplierId, bill) => {
+    if (role !== 'admin') return;
+    const supplier = suppliers.find(item => String(item.id) === String(supplierId));
+    if (!supplier) return;
+    const suggestions = suggestHistoricalBillProductMappings(bill, inventory);
+    setHistoricalMapping({ supplierId: String(supplier.id), billId: String(bill.id), bill, suggestions });
+    setHistoricalMappingChoices(Object.fromEntries(suggestions.filter(item => item.suggestedProductId).map(item => [item.lineId, String(item.suggestedProductId)])));
+    setHistoricalMappingSearches(Object.fromEntries((bill.lines || []).map(line => [line.lineId, line.productName || ''])));
+  };
+
+  const saveHistoricalMapping = () => {
+    if (!historicalMapping || role !== 'admin') return;
+    try {
+      const result = mapHistoricalSupplierBillLines({
+        inventory,
+        suppliers,
+        supplierId: historicalMapping.supplierId,
+        billId: historicalMapping.billId,
+        productByLineId: historicalMappingChoices
+      });
+      setInventory(result.inventory);
+      setSuppliers(result.suppliers);
+      setHistoricalMapping(null);
+      setHistoricalMappingChoices({});
+      setHistoricalMappingSearches({});
+      alert(`Linked ${result.mappedCount} historical bill line(s) to existing inventory. Stock, current buy/sell prices, bill totals, GST, payments, and supplier balances were not changed.`);
+    } catch (error) {
+      alert(error.message || 'Could not map the supplier bill lines. No changes were saved.');
+    }
   };
 
   const handleBillFile = async file => {
@@ -829,13 +864,27 @@ export default function ExpenseSupplier({
     supplierName: supplier.name,
   }))).sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
   const supplierBillCount = countUniqueSupplierBills(supplierBills.map(bill => ({ ...bill, invoiceNumber: `${bill.supplierId}:${bill.invoiceNumber || bill.id}` })));
+  const filteredSupplierBills = supplierBills.filter(bill => supplierBillFilter === 'all' || bill.supplierId === supplierBillFilter);
+  const supplierBillLineCount = filteredSupplierBills.reduce((total, bill) => total + (bill.lines?.length || (bill.productId || bill.productName ? 1 : 0)), 0);
   const unverifiedSupplierBillsCount = supplierBills.filter(isSupplierPaymentUnverified).length;
   const getNetLineSupplierAttribution = (invoice, line, index) => {
     let allocations = line.supplierAllocations || [];
     const stockProduct = inventory.find(product => String(product.id) === String(line.id || line.productId));
-    if (!allocations.length) {
+    const hasHistoryOnlySource = (stockProduct?.supplierPurchases || []).some(purchase => purchase.historyOnly);
+    if (!allocations.length && !hasHistoryOnlySource) {
       const sourceIds = [...new Set([...(stockProduct?.supplierPurchases || []).map(purchase => purchase.supplierId), stockProduct?.supplierId].filter(Boolean).map(String))];
-      if (sourceIds.length === 1) allocations = [{ supplierId: sourceIds[0], supplierName: stockProduct?.supplierName || '', quantity: Number(line.qty || 0) }];
+      if (sourceIds.length === 1) {
+        const sourceId = sourceIds[0];
+        const sourceDates = (stockProduct?.supplierPurchases || [])
+          .filter(purchase => String(purchase.supplierId) === sourceId && purchase.date)
+          .map(purchase => String(purchase.date).slice(0, 10))
+          .sort();
+        const invoiceDate = String(invoice.date || '').slice(0, 10);
+        const beforeFirstKnownSource = sourceDates.length > 0 && invoiceDate && invoiceDate < sourceDates[0];
+        if (!beforeFirstKnownSource && (!sourceDates.length || invoiceDate)) {
+          allocations = [{ supplierId: sourceId, supplierName: stockProduct?.supplierName || (stockProduct?.supplierPurchases || []).find(purchase => String(purchase.supplierId) === sourceId)?.supplierName || '', quantity: Number(line.qty || 0) }];
+        }
+      }
     }
     const returnTransactions = (invoice.returnTransactions || []).filter(entry => Number(entry.originalItemIndex) === index && entry.status !== 'voided');
     return getNetSupplierAllocations({ ...line, supplierAllocations: allocations }, returnTransactions);
@@ -956,7 +1005,9 @@ export default function ExpenseSupplier({
     const sourcedUnits = (product.units || []).filter(unit => String(unit.supplierId || '') === String(supplierId)).length;
     if (sourcedUnits) return sum + sourcedUnits;
     const sourceIds = [...new Set([...(product.supplierPurchases || []).map(purchase => purchase.supplierId), product.supplierId].filter(Boolean).map(String))];
-    return sourceIds.length === 1 && sourceIds[0] === String(supplierId) ? sum + Number(product.stock || 0) : sum;
+    const hasVerifiedReceipt = String(product.supplierId || '') === String(supplierId)
+      || (product.supplierPurchases || []).some(purchase => String(purchase.supplierId || '') === String(supplierId) && !purchase.historyOnly);
+    return sourceIds.length === 1 && sourceIds[0] === String(supplierId) && hasVerifiedReceipt ? sum + Number(product.stock || 0) : sum;
   }, 0);
   const selectedSupplier = suppliers.find(supplier => String(supplier.id) === String(selectedSupplierProfileId));
   const selectedSupplierBills = selectedSupplier?.purchaseBills || [];
@@ -987,8 +1038,8 @@ export default function ExpenseSupplier({
     [...selectedSupplierBills].sort((a, b) => String(a.date || '').localeCompare(String(b.date || ''))).forEach(bill => {
       const lines = bill.lines?.length ? bill.lines : [{ productId: bill.productId, productName: bill.productName, quantity: bill.quantity, totalAmount: bill.totalAmount }];
       lines.forEach(line => {
-        const row = ensureRow(line.productId, line.productName);
-        row.productName ||= line.productName || 'Stock product';
+        const row = ensureRow(line.productId, line.mappedProductName || line.productName);
+        row.productName ||= line.mappedProductName || line.productName || 'Stock product';
         const lineQuantity = Number(line.quantity || 0);
         const lineTotal = Number(line.totalAmount || (Number(line.unitCost || 0) * lineQuantity));
         row.purchased += lineQuantity;
@@ -1026,9 +1077,11 @@ export default function ExpenseSupplier({
       const sourceIds = [...new Set([...(product.supplierPurchases || []).map(purchase => purchase.supplierId), product.supplierId].filter(Boolean).map(String))];
       const availableSupplierUnits = units.filter(unit => !['sold', 'returned', 'removed'].includes(String(unit.status || '').toLowerCase()));
       const hasUnitBatches = (product.units || []).length > 0;
+      const hasVerifiedReceipt = String(product.supplierId || '') === String(selectedSupplier.id)
+        || purchases.some(purchase => !purchase.historyOnly);
       row.linkedStock = hasUnitBatches
         ? availableSupplierUnits.length
-        : sourceIds.length === 1 && sourceIds[0] === String(selectedSupplier.id)
+        : sourceIds.length === 1 && sourceIds[0] === String(selectedSupplier.id) && hasVerifiedReceipt
           ? Number(product.stock || 0)
           : null;
       row.currentStock = Number(product.stock || 0);
@@ -1236,15 +1289,21 @@ export default function ExpenseSupplier({
           </table>
         </div>
           <div className="illoca-card" style={{ padding: '1rem', overflowX: 'auto' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginBottom: '0.75rem' }}><h3 style={{ margin: 0, fontSize: '1rem' }}>Received Products & Supplier Bills ({supplierBillFilter === 'all' ? supplierBillCount : countUniqueSupplierBills(supplierBills.filter(bill => bill.supplierId === supplierBillFilter))} bills · {supplierBills.filter(bill => supplierBillFilter === 'all' || bill.supplierId === supplierBillFilter).length} product entries)</h3><select className="input-field" value={supplierBillFilter} onChange={event => setSupplierBillFilter(event.target.value)} style={{ width: 'auto', minWidth: 190 }}><option value="all">All suppliers</option>{suppliers.map(supplier => <option key={supplier.id} value={supplier.id}>{supplier.name}</option>)}</select></div>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginBottom: '0.75rem' }}><h3 style={{ margin: 0, fontSize: '1rem' }}>Received Products & Supplier Bills ({supplierBillFilter === 'all' ? supplierBillCount : countUniqueSupplierBills(filteredSupplierBills.map(bill => ({ ...bill, invoiceNumber: `${bill.supplierId}:${bill.invoiceNumber || bill.id}` })))} bills · {supplierBillLineCount} product lines)</h3><select className="input-field" value={supplierBillFilter} onChange={event => setSupplierBillFilter(event.target.value)} style={{ width: 'auto', minWidth: 190 }}><option value="all">All suppliers</option>{suppliers.map(supplier => <option key={supplier.id} value={supplier.id}>{supplier.name}</option>)}</select></div>
           {unverifiedSupplierBillsCount > 0 && <p role="status" style={{ margin: '0 0 0.75rem', padding: '0.65rem 0.8rem', borderRadius: 8, background: 'rgba(184, 133, 28, 0.12)', color: 'var(--text-primary)', fontSize: '0.82rem' }}>{unverifiedSupplierBillsCount} recovered bill(s) have unverified payment status. Their total is recorded, but no payment or payable balance was inferred.</p>}
-          {supplierBills.filter(bill => supplierBillFilter === 'all' || bill.supplierId === supplierBillFilter).length ? <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.84rem' }}>
+          {filteredSupplierBills.length ? <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.84rem' }}>
             <thead><tr style={{ textAlign: 'left', color: 'var(--text-secondary)', borderBottom: '2px solid var(--border-color)' }}>
               <th style={{ padding: '0.6rem' }}>Date</th><th style={{ padding: '0.6rem' }}>Supplier</th><th style={{ padding: '0.6rem' }}>Bill / Invoice No.</th><th style={{ padding: '0.6rem' }}>Products Received</th><th style={{ padding: '0.6rem', textAlign: 'right' }}>Qty</th><th style={{ padding: '0.6rem', textAlign: 'right' }}>Bill Total</th><th style={{ padding: '0.6rem', textAlign: 'right' }}>Paid</th><th style={{ padding: '0.6rem', textAlign: 'right' }}>Due (Khata)</th><th style={{ padding: '0.6rem' }}>Actions</th>
             </tr></thead>
-            <tbody>{supplierBills.filter(bill => supplierBillFilter === 'all' || bill.supplierId === supplierBillFilter).map(bill => <tr key={bill.id} style={{ borderBottom: '1px solid var(--border-color)' }}>
-              <td style={{ padding: '0.65rem' }}>{bill.date || '—'}</td><td style={{ padding: '0.65rem', fontWeight: 600 }}>{bill.supplierName}</td><td style={{ padding: '0.65rem' }}>{bill.invoiceNumber}{isSupplierPaymentUnverified(bill) && <div style={{ marginTop: 3, color: 'var(--status-orange, #9a6a00)', fontSize: '0.72rem', fontWeight: 600 }}>Payment unverified</div>}</td><td style={{ padding: '0.65rem' }}>{bill.lines?.length ? bill.lines.map(line => `${line.productName} × ${line.quantity}`).join(', ') : bill.productName}</td><td style={{ padding: '0.65rem', textAlign: 'right' }}>{bill.quantity}</td><td style={{ padding: '0.65rem', textAlign: 'right' }}>₹{(Number(bill.totalAmount) || 0).toLocaleString()}</td><td style={{ padding: '0.65rem', textAlign: 'right' }}>{isSupplierPaymentUnverified(bill) ? 'Unverified' : `₹${(Number(bill.paidAmount) || 0).toLocaleString()}`}</td><td style={{ padding: '0.65rem', textAlign: 'right', fontWeight: 700 }}>{isSupplierPaymentUnverified(bill) ? 'Unverified' : `₹${(Number(bill.balanceDue ?? Number(bill.totalAmount || 0) - Number(bill.paidAmount || 0)) || 0).toLocaleString()}`}</td><td style={{ padding: '0.65rem' }}><div style={{ display: 'flex', gap: 5, alignItems: 'center' }}>{bill.attachment && <button type="button" onClick={() => handleOpenSupplierBill(bill.attachment)} className="btn-outline" style={{ padding: '0.3rem 0.45rem' }}><FileCheck size={13} /> Open</button>}{role === 'admin' && <button type="button" onClick={() => editSupplierBill(bill.supplierId, bill)} className="btn-outline" style={{ padding: '0.3rem 0.45rem' }}>Edit</button>}{!bill.attachment && role !== 'admin' ? '—' : null}</div></td>
-            </tr>)}</tbody>
+            <tbody>{filteredSupplierBills.map(bill => {
+              const needsMapping = (bill.lines || []).some(line => {
+                const product = inventory.find(item => String(item.id) === String(line.productId));
+                return !product || !(product.supplierPurchases || []).some(purchase => String(purchase.billId || '') === String(bill.id) && String(purchase.sourceLineId || '') === String(line.lineId || ''));
+              });
+              return <tr key={bill.id} style={{ borderBottom: '1px solid var(--border-color)' }}>
+                <td style={{ padding: '0.65rem' }}>{bill.date || '—'}</td><td style={{ padding: '0.65rem', fontWeight: 600 }}>{bill.supplierName}</td><td style={{ padding: '0.65rem' }}>{bill.invoiceNumber}{isSupplierPaymentUnverified(bill) && <div style={{ marginTop: 3, color: 'var(--status-orange, #9a6a00)', fontSize: '0.72rem', fontWeight: 600 }}>Payment unverified</div>}</td><td style={{ padding: '0.65rem' }}>{bill.lines?.length ? bill.lines.map(line => `${line.productName}${line.mappedProductName ? ` → ${line.mappedProductName}` : ''} × ${line.quantity}`).join(', ') : bill.productName}</td><td style={{ padding: '0.65rem', textAlign: 'right' }}>{bill.quantity}</td><td style={{ padding: '0.65rem', textAlign: 'right' }}>₹{(Number(bill.totalAmount) || 0).toLocaleString()}</td><td style={{ padding: '0.65rem', textAlign: 'right' }}>{isSupplierPaymentUnverified(bill) ? 'Unverified' : `₹${(Number(bill.paidAmount) || 0).toLocaleString()}`}</td><td style={{ padding: '0.65rem', textAlign: 'right', fontWeight: 700 }}>{isSupplierPaymentUnverified(bill) ? 'Unverified' : `₹${(Number(bill.balanceDue ?? Number(bill.totalAmount || 0) - Number(bill.paidAmount || 0)) || 0).toLocaleString()}`}</td><td style={{ padding: '0.65rem' }}><div style={{ display: 'flex', gap: 5, alignItems: 'center', flexWrap: 'wrap' }}>{bill.attachment && <button type="button" onClick={() => handleOpenSupplierBill(bill.attachment)} className="btn-outline" style={{ padding: '0.3rem 0.45rem' }}><FileCheck size={13} /> Open</button>}{role === 'admin' && <button type="button" onClick={() => editSupplierBill(bill.supplierId, bill)} className="btn-outline" style={{ padding: '0.3rem 0.45rem' }}>Edit</button>}{role === 'admin' && bill.lines?.length > 0 && needsMapping && <button type="button" onClick={() => openHistoricalMapping(bill.supplierId, bill)} className="btn-primary" style={{ padding: '0.3rem 0.45rem' }}>Map products</button>}{!bill.attachment && role !== 'admin' ? '—' : null}</div></td>
+              </tr>;
+            })}</tbody>
           </table> : <div style={{ color: 'var(--text-secondary)', textAlign: 'center', padding: '1.5rem' }}>No supplier bills yet. Use “Receive Stock & Add Bill” when products arrive.</div>}
         </div>
         </>
@@ -1407,6 +1466,39 @@ export default function ExpenseSupplier({
           </form>
         </div>
       )}
+
+      {historicalMapping && (() => {
+        const supplier = suppliers.find(item => String(item.id) === String(historicalMapping.supplierId));
+        const bill = supplier?.purchaseBills?.find(item => String(item.id) === String(historicalMapping.billId));
+        if (!supplier || !bill) return null;
+        const suggestionsByLine = new Map(historicalMapping.suggestions.map(item => [String(item.lineId), item]));
+        const mappedCount = Object.values(historicalMappingChoices).filter(Boolean).length;
+        return <div className="drawer-overlay" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) setHistoricalMapping(null); }} style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1rem', zIndex: 2500 }}>
+          <section role="dialog" aria-modal="true" aria-labelledby="historical-mapping-title" className="illoca-card animate-fade-in" style={{ width: 'min(1050px, 100%)', maxHeight: '92vh', overflowY: 'auto', padding: '1.1rem', background: 'var(--surface-primary)' }}>
+            <header style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10, borderBottom: '1px solid var(--border-color)', paddingBottom: 10 }}>
+              <div><h2 id="historical-mapping-title" style={{ margin: 0, fontSize: '1.15rem' }}>Map supplier bill to existing stock</h2><p style={{ margin: '5px 0 0', color: 'var(--text-secondary)', fontSize: '0.8rem' }}>{supplier.name} · {bill.invoiceNumber || bill.id} · {bill.date || 'Date not recorded'}</p></div>
+              <button type="button" className="btn-outline" aria-label="Close product mapping" onClick={() => setHistoricalMapping(null)}>✕</button>
+            </header>
+            <p role="note" style={{ margin: '10px 0', padding: 10, borderRadius: 8, background: 'var(--surface-secondary, #f5f7f6)', fontSize: '0.78rem', lineHeight: 1.5 }}><strong>History-only link.</strong> It attaches the supplier and bill reference to the selected existing product. It does not add stock or change current buy cost, selling price, GST, invoice amount, payment, or supplier balance. Green suggestions are selected only when the product ID or a unique name-and-cost match is available; check every selection before saving.</p>
+            <div style={{ display: 'grid', gap: 8, maxHeight: '58vh', overflowY: 'auto', paddingRight: 3 }}>
+              {(bill.lines || []).map((line, index) => {
+                const suggestion = suggestionsByLine.get(String(line.lineId));
+                const selectedId = historicalMappingChoices[line.lineId] || '';
+                const selectedProduct = inventory.find(product => String(product.id) === String(selectedId));
+                const search = String(historicalMappingSearches[line.lineId] || '').trim().toLowerCase();
+                const searchedProducts = search ? inventory.filter(product => [product.name, product.model, product.brand, product.barcode, product.id, ...(product.barcodes || [])].filter(Boolean).some(value => String(value).toLowerCase().includes(search))).slice(0, 16) : [];
+                const candidateIds = new Set([...(suggestion?.suggestions || []).map(item => String(item.productId)), ...searchedProducts.map(product => String(product.id)), ...(selectedId ? [String(selectedId)] : [])]);
+                const candidateProducts = inventory.filter(product => candidateIds.has(String(product.id)));
+                return <div key={line.lineId || index} className="illoca-card" style={{ display: 'grid', gridTemplateColumns: 'minmax(210px, 1fr) minmax(300px, 1.25fr)', gap: 10, padding: 10, alignItems: 'center' }}>
+                  <div><strong style={{ fontSize: '0.82rem' }}>{line.productName || `Bill line ${index + 1}`}</strong><div style={{ color: 'var(--text-secondary)', fontSize: '0.74rem', marginTop: 3 }}>{Number(line.quantity || 0)} pcs · bill buy ₹{Number(line.unitCostEntered ?? line.unitCost ?? 0).toLocaleString('en-IN')} / unit</div><div style={{ color: suggestion?.suggestedProductId ? 'var(--status-green)' : 'var(--status-orange, #9a6a00)', fontSize: '0.71rem', marginTop: 3 }}>{suggestion?.confidence === 'existing-id' ? 'Existing product ID' : suggestion?.confidence === 'exact-name-and-cost' ? 'Suggested: exact name and cost' : suggestion?.confidence === 'unique-name-and-cost' ? 'Suggested: unique name and cost' : 'Review required: no unique high-confidence match'}</div></div>
+                  <div><label style={{ display: 'block', fontWeight: 700, fontSize: '0.72rem' }}>Search existing inventory<input className="input-field" value={historicalMappingSearches[line.lineId] || ''} onChange={event => setHistoricalMappingSearches(previous => ({ ...previous, [line.lineId]: event.target.value }))} style={{ marginTop: 4 }} placeholder="Name, model, barcode, or product ID" aria-label={`Search inventory for ${line.productName}`} /><select className="input-field" value={selectedId} onChange={event => setHistoricalMappingChoices(previous => ({ ...previous, [line.lineId]: event.target.value }))} style={{ marginTop: 4 }} aria-label={`Existing inventory product for ${line.productName}`}><option value="">Leave unmatched</option>{candidateProducts.map(product => <option key={product.id} value={product.id}>{product.name} · ID {product.id} · buy ₹{Number(product.buyCostEntered ?? product.buyPrice ?? 0).toLocaleString('en-IN')} · stock {Number(product.stock || 0)}</option>)}</select>{selectedProduct && <div style={{ marginTop: 3, color: 'var(--text-secondary)', fontSize: '0.7rem' }}>Current supplier sources: {[...(selectedProduct.supplierPurchases || []).map(purchase => purchase.supplierName), selectedProduct.supplierName].filter(Boolean).filter((name, i, all) => all.indexOf(name) === i).join(', ') || 'none recorded'} · bill cost remains ₹{Number(line.unitCostEntered ?? line.unitCost ?? 0).toLocaleString('en-IN')}.</div>}</label></div>
+                </div>;
+              })}
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginTop: 12, flexWrap: 'wrap' }}><span style={{ color: 'var(--text-secondary)', fontSize: '0.78rem' }}>{mappedCount} of {(bill.lines || []).length} lines selected</span><div style={{ display: 'flex', gap: 8 }}><button type="button" className="btn-outline" onClick={() => setHistoricalMapping(null)}>Cancel</button><button type="button" className="btn-primary" disabled={!mappedCount} onClick={saveHistoricalMapping}>Save {mappedCount} historical link{mappedCount === 1 ? '' : 's'}</button></div></div>
+          </section>
+        </div>;
+      })()}
 
       {/* Add Expense Modal */}
       {showExpenseModal && (
