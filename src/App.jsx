@@ -514,6 +514,13 @@ export default function App() {
       pushCollectionToCloud(key, merged);
       if (recoverySaved && conflictKey) try { localStorage.removeItem(conflictKey); } catch {}
     };
+    const handleRecoveryCopySaved = event => {
+      const recoveryDraft = event.detail;
+      if (!recoveryDraft?.storageKey) return;
+      setCloudRecoveryDrafts(current => current.some(draft => draft.storageKey === recoveryDraft.storageKey)
+        ? current
+        : [...current, recoveryDraft]);
+    };
     const handleTaxonomyUpdated = event => pushCollectionToCloud('CUSTOM_TAXONOMY', event.detail?.taxonomy || getCustomTaxonomy());
     const handleTechniciansUpdated = event => pushCollectionToCloud('CUSTOM_TECHNICIANS', event.detail?.technicians || getCustomTechnicians());
     const hydrateCloud = async () => {
@@ -562,6 +569,7 @@ export default function App() {
       }, 250);
     };
     window.addEventListener('alzino-cloud-sync-conflict', handleCloudConflict);
+    window.addEventListener('alzino-cloud-recovery-copy-saved', handleRecoveryCopySaved);
     window.addEventListener('alzino:taxonomy-updated', handleTaxonomyUpdated);
     window.addEventListener('alzino:technicians-updated', handleTechniciansUpdated);
     window.addEventListener('alzino-cloud-hydration-retry', retryCloudHydration);
@@ -572,6 +580,7 @@ export default function App() {
     return () => {
       cancelled = true;
       window.removeEventListener('alzino-cloud-sync-conflict', handleCloudConflict);
+      window.removeEventListener('alzino-cloud-recovery-copy-saved', handleRecoveryCopySaved);
       window.removeEventListener('alzino:taxonomy-updated', handleTaxonomyUpdated);
       window.removeEventListener('alzino:technicians-updated', handleTechniciansUpdated);
       window.removeEventListener('alzino-cloud-hydration-retry', retryCloudHydration);
