@@ -1,5 +1,10 @@
 const roundMoney = value => Math.round((Number(value) + Number.EPSILON) * 100) / 100;
 
+export const splitSaleLinesByTaxClass = lines => (lines || []).reduce((groups, line) => {
+  (line?.isGst === true ? groups.gst : groups.nonGst).push(line);
+  return groups;
+}, { gst: [], nonGst: [] });
+
 // Apply one bill-level discount across taxable value and GST in the same
 // proportion as each line's gross value, keeping invoice totals reconcilable.
 export const applySaleDiscount = (breakdowns, discount = 0) => {

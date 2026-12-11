@@ -1,6 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { getPurchaseCostBreakdown, getSalePriceBreakdown } from '../src/utils/gstPricing.js';
+import { getPurchaseCostBreakdown, getSalePriceBreakdown, splitSaleLinesByTaxClass } from '../src/utils/gstPricing.js';
+
+test('splits mixed sale lines into GST and Non-GST bills without losing zero-rate GST products', () => {
+  const gst = { id: 'A', isGst: true, gstRate: 18 };
+  const zeroRateGst = { id: 'B', isGst: true, gstRate: 0 };
+  const nonGst = { id: 'C', isGst: false, gstRate: 0 };
+  const groups = splitSaleLinesByTaxClass([gst, nonGst, zeroRateGst]);
+  assert.deepEqual(groups.gst.map(line => line.id), ['A', 'B']);
+  assert.deepEqual(groups.nonGst.map(line => line.id), ['C']);
+});
 
 test('keeps GST-inclusive supplier cost unchanged in inventory landed cost', () => {
   const purchase = getPurchaseCostBreakdown(1180, 18, true);
