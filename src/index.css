@@ -747,6 +747,78 @@ input, select, textarea {
   .invoice-a4-sheet div {
     overflow-wrap: anywhere;
   }
+
+  /* Long A4 bills use normal page flow. Keep all item, serial, and warranty
+     text at readable size and allow the table to continue on later pages. */
+  body.print-document-mode.print-invoice-a4-multipage-mode {
+    width: auto !important;
+    height: auto !important;
+    max-width: none !important;
+    max-height: none !important;
+    min-height: 0 !important;
+    overflow: visible !important;
+  }
+
+  body.print-document-mode.print-invoice-a4-multipage-mode .print-modal-container {
+    position: static !important;
+    inset: auto !important;
+    width: auto !important;
+    max-width: none !important;
+    height: auto !important;
+    max-height: none !important;
+    overflow: visible !important;
+    padding: 0 !important;
+  }
+
+  body.print-invoice-a4-multipage-mode .print-container.print-invoice-a4 {
+    position: static !important;
+    width: 210mm !important;
+    max-width: 210mm !important;
+    height: auto !important;
+    max-height: none !important;
+    min-height: 0 !important;
+    overflow: visible !important;
+    break-after: auto !important;
+    page-break-after: auto !important;
+  }
+
+  body.print-invoice-a4-multipage-mode .print-container.print-invoice-a4 > div {
+    display: block !important;
+    width: 210mm !important;
+    height: auto !important;
+    max-height: none !important;
+    overflow: visible !important;
+    break-inside: auto !important;
+    page-break-inside: auto !important;
+  }
+
+  body.print-invoice-a4-multipage-mode .invoice-a4-sheet {
+    width: 210mm !important;
+    max-width: 210mm !important;
+    min-height: 0 !important;
+    height: auto !important;
+    max-height: none !important;
+    zoom: 1 !important;
+    overflow: visible !important;
+    break-inside: auto !important;
+    page-break-inside: auto !important;
+    break-after: auto !important;
+    page-break-after: auto !important;
+  }
+
+  body.print-invoice-a4-multipage-mode .invoice-a4-sheet table {
+    break-inside: auto !important;
+    page-break-inside: auto !important;
+  }
+
+  body.print-invoice-a4-multipage-mode .invoice-a4-sheet thead {
+    display: table-header-group !important;
+  }
+
+  body.print-invoice-a4-multipage-mode .invoice-a4-sheet tr {
+    break-inside: auto !important;
+    page-break-inside: auto !important;
+  }
 }
 @media screen {
   .print-only {
