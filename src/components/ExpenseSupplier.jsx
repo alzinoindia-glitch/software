@@ -20,6 +20,7 @@ import { getPurchaseCostBreakdown, getSalePriceBreakdown } from '../utils/gstPri
 import { countUniqueSupplierBills, getNetSupplierAllocations } from '../utils/supplierAccounting';
 import { applySupplierPayment } from '../utils/supplierPayments';
 import { applySupplierBillInventoryUpdate, getSupplierBillBalancePayable, getSupplierBillFinancialFields } from '../utils/supplierBillMode';
+import { normalizeSupplierInvoiceNumber } from '../utils/supplierInvoiceNumber';
 import { findMatchingInventoryVariant } from '../utils/inventoryVariantMatch';
 import { parseSupplierOcrRows, parseSupplierPdfPages, supplierPdfOcrWordsToItems } from '../utils/supplierPdfParser';
 import { getSupplierLineIdentifiers, normalizeSupplierLineIdentifiers, parseSupplierIdentifierList, validateSupplierLineIdentifiers } from '../utils/supplierIdentifiers';
@@ -32,16 +33,6 @@ const getSupplierDraftCategory = line => line?.newProductCategory === '__add_cus
 const productGstRate = product => Math.max(0, Number(product?.gstRate ?? (product?.isGst ? 18 : 0)) || 0);
 const isSupplierPaymentUnverified = bill => bill?.paymentStatus === 'UNVERIFIED';
 const normalizedHeader = value => String(value || '').toLowerCase().replace(/[^a-z0-9]/g, '');
-// Treat common invoice formatting differences as the same supplier document:
-// E-INV/0855/26-27, 855/26-27 and 855 26 27 all normalize identically.
-const normalizeSupplierInvoiceNumber = value => String(value || '')
-  .trim()
-  .toUpperCase()
-  .replace(/^(?:E\s*[-/]?\s*INV(?:OICE)?|INV(?:OICE)?)\s*[-/#:]*/i, '')
-  .split(/[^A-Z0-9]+/)
-  .filter(Boolean)
-  .map(segment => /^\d+$/.test(segment) ? (segment.replace(/^0+(?=\d)/, '') || '0') : segment)
-  .join('/');
 const getCell = (row, ...names) => {
   const keys = Object.keys(row || {});
   const key = keys.find(candidate => names.includes(normalizedHeader(candidate)));
@@ -970,11 +961,11 @@ export default function ExpenseSupplier({
   const selectedSupplier = suppliers.find(supplier => String(supplier.id) === String(selectedSupplierProfileId));
   const selectedSupplierBills = selectedSupplier?.purchaseBills || [];
   const selectedSupplierRecordedBillIds = new Set(selectedSupplierBills.map(bill => String(bill.id)));
-  const selectedSupplierRecordedInvoiceNumbers = new Set(selectedSupplierBills.map(bill => String(bill.invoiceNumber || '').trim().toLowerCase()).filter(Boolean));
+  const selectedSupplierRecordedInvoiceNumbers = new Set(selectedSupplierBills.map(bill => normalizeSupplierInvoiceNumber(bill.invoiceNumber)).filter(Boolean));
   const selectedSupplierUnbilledPurchases = inventory.flatMap(product => (product.supplierPurchases || [])
     .filter(purchase => String(purchase.supplierId || '') === String(selectedSupplier?.id || '')
       && !(purchase.billId && selectedSupplierRecordedBillIds.has(String(purchase.billId)))
-      && !(purchase.invoiceNumber && selectedSupplierRecordedInvoiceNumbers.has(String(purchase.invoiceNumber).trim().toLowerCase())))
+      && !(purchase.invoiceNumber && selectedSupplierRecordedInvoiceNumbers.has(normalizeSupplierInvoiceNumber(purchase.invoiceNumber))))
     .map(purchase => ({ ...purchase, productName: product.name })));
   const selectedSupplierSales = supplierSales.get(selectedSupplierProfileId) || { quantity: 0, products: new Map() };
   const selectedSupplierBillCount = countUniqueSupplierBills(selectedSupplierBills);
@@ -1019,7 +1010,7 @@ export default function ExpenseSupplier({
       const row = ensureRow(product.id, product.name);
       row.productName ||= product.name || 'Stock product';
       const unbilledPurchases = purchases.filter(purchase => !(purchase.billId && selectedSupplierRecordedBillIds.has(String(purchase.billId)))
-        && !(purchase.invoiceNumber && selectedSupplierRecordedInvoiceNumbers.has(String(purchase.invoiceNumber).trim().toLowerCase())));
+        && !(purchase.invoiceNumber && selectedSupplierRecordedInvoiceNumbers.has(normalizeSupplierInvoiceNumber(purchase.invoiceNumber))));
       [...unbilledPurchases].sort((a, b) => String(a.date || '').localeCompare(String(b.date || ''))).forEach(purchase => {
         const quantity = Number(purchase.quantity || 0);
         row.purchased += quantity;
