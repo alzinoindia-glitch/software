@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   findDuplicateSupplier,
   normalizeSupplierPhone,
+  recoverSupplierProfilesFromInventory,
   validateSupplierDetails,
 } from '../src/utils/supplierIdentity.js';
 
@@ -36,4 +37,19 @@ test('finds likely duplicates by GSTIN, phone, or normalized business name', () 
 test('supplier edit excludes itself from duplicate checks', () => {
   const suppliers = [{ id: '1', name: 'PM Telecom', city: 'Hyderabad', phone: '' }];
   assert.equal(findDuplicateSupplier(suppliers, { name: 'PM Telecom', city: 'Hyderabad' }, '1'), null);
+});
+
+test('recovers missing supplier directory shells from stock without inventing financial records', () => {
+  const inventory = [
+    { id: 'P1', supplierId: 'SUP-1', supplierName: 'PM Telecom', supplierPurchases: [{ supplierId: 'SUP-2', supplierName: 'Jai Mata Di' }] },
+    { id: 'P2', supplierName: 'pm telecom' },
+    { id: 'P3', units: [{ supplierId: 'SUP-3', supplierName: 'Jai Mata Di' }, { supplierName: 'New Vendor' }] }
+  ];
+  const recovered = recoverSupplierProfilesFromInventory([{ id: 'EXISTING', name: 'Samrat' }], inventory);
+  assert.deepEqual(recovered.map(supplier => supplier.name), ['PM Telecom', 'Jai Mata Di', 'New Vendor']);
+  assert.equal(recovered[0].id, 'SUP-1');
+  assert.equal(recovered[0].recoveredFromInventory, true);
+  assert.deepEqual(recovered[0].purchaseBills, []);
+  assert.deepEqual(recovered[0].payments, []);
+  assert.equal(recovered[0].balancePayable, 0);
 });
