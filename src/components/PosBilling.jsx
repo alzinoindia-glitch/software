@@ -50,7 +50,7 @@ import { applySaleDiscount, getPurchaseCostBreakdown, getSalePriceBreakdown } fr
 import { findProductFromScan, STANDARD_PRODUCT_TERMS_PRESETS, normalizeProductTerms } from '../utils/productTerms';
 import { BASE_CATEGORIES, isImeiTrackedCategory, isUsedMobileProduct, normalizeProductCategory, productCategoriesMatch } from '../utils/customTaxonomy';
 import { getSupplierUnitCostBreakdown } from '../utils/supplierAccounting';
-import { getInvoiceProfitSummary } from '../utils/profitAccounting';
+import { getGrossSaleProfit, getInvoiceProfitSummary } from '../utils/profitAccounting';
 
 const getPosGstRate = item => {
   const rate = Number(item?.gstRate);
@@ -784,7 +784,7 @@ export default function PosBilling({
   // Total line profit (for admin mode)
   const totalProfit = discountedSaleLines.reduce((sum, line) => {
     const cost = getCartCostBreakdown(line.item);
-    return sum + line.totals.gross - cost.profitCostTotal;
+    return sum + getGrossSaleProfit(line.totals.gross, cost.profitCostTotal);
   }, 0);
   const totalProfitCostBasis = discountedSaleLines.reduce((sum, line) =>
     sum + getCartCostBreakdown(line.item).profitCostTotal, 0);
@@ -1040,7 +1040,7 @@ export default function PosBilling({
         taxable: tax.taxable,
         gstAmount: tax.gst,
         total: tax.gross,
-        profit: tax.gross - cost.profitCostTotal,
+        profit: getGrossSaleProfit(tax.gross, cost.profitCostTotal),
         warranty: item.warrantyIncluded ? (item.warranty || '').trim() : '',
         termsAndConditions: normalizeProductTerms(item.termsAndConditions),
         supplierAllocations: cost.supplierAllocations,

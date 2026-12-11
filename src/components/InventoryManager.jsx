@@ -67,6 +67,7 @@ import { getProductSuggestions, lookupProductByBarcodeOrImei } from '../utils/pr
 import { getSupplierBillDocument } from '../utils/supplierBillStore';
 import { getPurchaseCostBreakdown } from '../utils/gstPricing';
 import { findMatchingInventoryVariant } from '../utils/inventoryVariantMatch';
+import { findDuplicateSupplier, normalizeSupplierPhone, validateSupplierDetails } from '../utils/supplierIdentity';
 
 export const MOBILE_BRANDS = BASE_MOBILE_BRANDS;
 export const APPLIANCE_BRANDS = BASE_APPLIANCE_BRANDS;
@@ -452,12 +453,12 @@ export default function InventoryManager({
     if (role !== 'admin') return alert('Only an admin can add supplier records.');
     if (!setSuppliers) return alert('Supplier records cannot be saved from this screen.');
     const details = newSupplierDetails;
-    const phoneDigits = String(details.phone || '').replace(/\D/g, '').slice(-10);
-    if (!details.name.trim() || phoneDigits.length !== 10) {
-      alert('Enter the supplier name and a valid 10-digit phone number.');
+    const validationError = validateSupplierDetails(details);
+    if (validationError) {
+      alert(validationError);
       return;
     }
-    const existing = suppliers.find(supplier => String(supplier.phone || '').replace(/\D/g, '').slice(-10) === phoneDigits);
+    const existing = findDuplicateSupplier(suppliers, details);
     if (existing) {
       setFormData(previous => ({ ...previous, supplierId: existing.id }));
       setShowAddSupplierModal(false);
@@ -469,7 +470,7 @@ export default function InventoryManager({
       id: `SUPP-${Date.now()}`,
       name: details.name.trim(),
       contactPerson: details.contactPerson.trim(),
-      phone: details.phone.trim(),
+      phone: normalizeSupplierPhone(details.phone),
       city: details.city.trim(),
       gstin: details.gstin.trim(),
       balancePayable: 0,
@@ -3384,7 +3385,7 @@ export default function InventoryManager({
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.65rem' }}>
               <label style={{ gridColumn: '1 / -1', fontSize: '0.72rem', fontWeight: 700 }}>Business name *<input required className="input-field" value={newSupplierDetails.name} onChange={event => setNewSupplierDetails(previous => ({ ...previous, name: event.target.value }))} placeholder="Supplier business name" /></label>
               <label style={{ fontSize: '0.72rem', fontWeight: 700 }}>Contact person<input className="input-field" value={newSupplierDetails.contactPerson} onChange={event => setNewSupplierDetails(previous => ({ ...previous, contactPerson: event.target.value }))} placeholder="Optional" /></label>
-              <label style={{ fontSize: '0.72rem', fontWeight: 700 }}>Phone number *<input required inputMode="tel" className="input-field" value={newSupplierDetails.phone} onChange={event => setNewSupplierDetails(previous => ({ ...previous, phone: event.target.value }))} placeholder="10 digits" /></label>
+              <label style={{ fontSize: '0.72rem', fontWeight: 700 }}>Phone number (optional)<input inputMode="tel" className="input-field" value={newSupplierDetails.phone} onChange={event => setNewSupplierDetails(previous => ({ ...previous, phone: event.target.value }))} placeholder="Leave blank if not listed" /></label>
               <label style={{ fontSize: '0.72rem', fontWeight: 700 }}>City<input className="input-field" value={newSupplierDetails.city} onChange={event => setNewSupplierDetails(previous => ({ ...previous, city: event.target.value }))} placeholder="City / hub" /></label>
               <label style={{ fontSize: '0.72rem', fontWeight: 700 }}>GSTIN<input className="input-field" value={newSupplierDetails.gstin} onChange={event => setNewSupplierDetails(previous => ({ ...previous, gstin: event.target.value }))} placeholder="Optional" /></label>
             </div>
