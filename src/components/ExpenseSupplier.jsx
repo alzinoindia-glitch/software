@@ -22,6 +22,7 @@ import { applySupplierPayment } from '../utils/supplierPayments';
 import { findMatchingInventoryVariant } from '../utils/inventoryVariantMatch';
 import { parseSupplierOcrRows, parseSupplierPdfPages, supplierPdfOcrWordsToItems } from '../utils/supplierPdfParser';
 import { getSupplierLineIdentifiers, normalizeSupplierLineIdentifiers, parseSupplierIdentifierList, validateSupplierLineIdentifiers } from '../utils/supplierIdentifiers';
+import { findDuplicateSupplier, normalizeSupplierName, normalizeSupplierPhone, validateSupplierDetails } from '../utils/supplierIdentity';
 
 const newInwardLine = () => ({ id: `LINE-${Date.now()}-${Math.random()}`, productId: '', quantity: '1', unitCost: '', unitCostIncludesGst: null, sellPrice: '', sellPriceIncludesGst: true, billGstRate: null, isNewProduct: false, newProductName: '', newProductCategory: '', newProductCategoryCustom: '', newProductBrand: '', newProductHsn: '', newProductMrp: '', newProductGstRate: '', identifiers: [], imei1Values: [], imei2Values: [] });
 const getSupplierDraftCategory = line => line?.newProductCategory === '__add_custom__'
@@ -30,7 +31,6 @@ const getSupplierDraftCategory = line => line?.newProductCategory === '__add_cus
 const productGstRate = product => Math.max(0, Number(product?.gstRate ?? (product?.isGst ? 18 : 0)) || 0);
 const isSupplierPaymentUnverified = bill => bill?.paymentStatus === 'UNVERIFIED';
 const normalizedHeader = value => String(value || '').toLowerCase().replace(/[^a-z0-9]/g, '');
-const normalizedSupplierName = value => String(value || '').toLowerCase().replace(/\b(private limited|pvt ltd|limited|ltd)\b/g, ' ').replace(/[^a-z0-9]/g, '');
 // Treat common invoice formatting differences as the same supplier document:
 // E-INV/0855/26-27, 855/26-27 and 855 26 27 all normalize identically.
 const normalizeSupplierInvoiceNumber = value => String(value || '')
@@ -246,23 +246,24 @@ export default function ExpenseSupplier({
 
   const handleAddSupplier = (e) => {
     e.preventDefault();
-    if (!suppName || !suppPhone) return;
+    const supplierDraft = { name: suppName, phone: suppPhone, city: suppCity, gstin: suppGstin };
+    const validationError = validateSupplierDetails(supplierDraft);
+    if (validationError) {
+      alert(validationError);
+      return;
+    }
 
-    const phoneDigits = String(suppPhone).replace(/\D/g, '').slice(-10);
-    const existingSupplier = suppliers.find(supplier => supplier.id !== editingSupplierId && (() => {
-      const existingDigits = String(supplier.phone || '').replace(/\D/g, '').slice(-10);
-      return phoneDigits && existingDigits === phoneDigits;
-    })());
+    const existingSupplier = findDuplicateSupplier(suppliers, supplierDraft, editingSupplierId);
     if (existingSupplier) {
-      alert(`${existingSupplier.name} is already in the supplier directory. Please use that existing supplier.`);
+      alert(`${existingSupplier.name} may already be in the supplier directory. Check the existing supplier before adding another record.`);
       return;
     }
 
     const supplierData = {
       name: suppName.trim(),
       contactPerson: suppContact.trim(),
-      phone: suppPhone.trim(),
-      city: suppCity.trim() || 'Hyderabad',
+      phone: normalizeSupplierPhone(suppPhone),
+      city: suppCity.trim(),
       gstin: suppGstin.trim(),
     };
 
@@ -380,7 +381,7 @@ export default function ExpenseSupplier({
           const matchingSupplier = suppliers.find(supplier =>
             (detectedGstin && String(supplier.gstin || '').replace(/\s/g, '').toUpperCase() === detectedGstin)
             || (detectedPhone && String(supplier.phone || '').replace(/\D/g, '').slice(-10) === detectedPhone)
-            || (detectedSupplier.name && normalizedSupplierName(supplier.name) === normalizedSupplierName(detectedSupplier.name))
+            || (detectedSupplier.name && normalizeSupplierName(supplier.name) === normalizeSupplierName(detectedSupplier.name))
           );
           if (matchingSupplier) {
             setSelectedSupplierId(String(matchingSupplier.id));
@@ -1774,15 +1775,15 @@ export default function ExpenseSupplier({
               </div>
 
               <div>
-                <label style={{ fontSize: '0.75rem', fontWeight: 600, display: 'block', marginBottom: '0.25rem' }}>Phone Number *</label>
+                <label style={{ fontSize: '0.75rem', fontWeight: 600, display: 'block', marginBottom: '0.25rem' }}>Phone Number (optional)</label>
                 <input
                   type="text"
-                  placeholder="10-digit Phone"
+                  placeholder="Leave blank if not listed"
                   value={suppPhone}
                   onChange={(e) => setSuppPhone(e.target.value)}
-                  required
                   className="input-field"
                 />
+                <small style={{ color: 'var(--text-muted)' }}>Add it later if unavailable; don’t guess a number.</small>
               </div>
 
               <div>
