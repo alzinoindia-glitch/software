@@ -1090,8 +1090,6 @@ export default function ExpenseSupplier({
     return [...rows.values()].sort((a, b) => String(a.productName).localeCompare(String(b.productName)));
   })();
   const openSupplierProfile = supplierId => {
-    setReorderProductId('');
-    setReorderQuantity('1');
     setSelectedSupplierProfileId(supplierId);
   };
 
