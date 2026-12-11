@@ -527,7 +527,7 @@ export default function AnalyticsReports({
         <div style={{ display: 'flex', alignItems: 'baseline', gap: '0.6rem' }}>
           <h2 style={{ fontSize: '1.25rem', fontWeight: 800 }}>Financial Intelligence & Store Reports</h2>
           <span style={{ fontSize: '0.78rem', color: netProfit >= 0 ? 'var(--status-green)' : 'var(--status-red)', fontFamily: 'var(--font-mono)', fontWeight: 700 }}>
-            Net Store Margin after expenses (before GST settlement): {netProfit >= 0 ? '+' : '−'}₹{Math.abs(netProfit).toLocaleString()}
+            {billsMissingCost ? `Known-cost margin only (${billsMissingCost} bill(s) missing cost)` : 'Net Store Margin'} after expenses (before GST settlement): {netProfit >= 0 ? '+' : '−'}₹{Math.abs(netProfit).toLocaleString()}
           </span>
         </div>
 
