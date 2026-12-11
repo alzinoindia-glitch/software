@@ -20,6 +20,8 @@ import { buildSsdArchive, openSsdArchive, saveSsdArchive } from '../utils/localA
 import { purgeArchivedCloudRecords } from '../utils/cloudSyncService';
 import { compressImageFile } from '../utils/productImageStore';
 import { promptToInstallApp, subscribeToInstallState } from '../utils/pwaInstall';
+import { getCustomTaxonomy, getCustomTechnicians, applyCustomTaxonomy, applyCustomTechnicians } from '../utils/customTaxonomy';
+import { validateBackupPayload } from '../utils/backupValidation';
 
 const parseInvoiceTerms = (value) => {
   const normalized = String(value || '').replace(/\.\s+(?=\d+\.\s)/g, '.\n');
@@ -375,6 +377,7 @@ export default function SettingsBackup({
   // 1-Click Offline Backup
   const handleDownloadBackup = () => {
     const backupData = {
+      formatVersion: 1,
       timestamp: new Date().toISOString(),
       shopConfig,
       inventory,
@@ -385,17 +388,21 @@ export default function SettingsBackup({
       expenses,
       invoices,
       warrantyClaims,
-      cloudRecoveryDrafts
+      cloudRecoveryDrafts,
+      customTaxonomy: getCustomTaxonomy(),
+      customTechnicians: getCustomTechnicians()
     };
 
-    const dataStr = "data:text/json;charset=utf-8," + encodeURIComponent(JSON.stringify(backupData, null, 2));
+    const blob = new Blob([JSON.stringify(backupData, null, 2)], { type: 'application/json' });
+    const objectUrl = URL.createObjectURL(blob);
     const downloadAnchor = document.createElement('a');
     const dateStr = getLocalDateString();
-    downloadAnchor.setAttribute("href", dataStr);
+    downloadAnchor.setAttribute("href", objectUrl);
     downloadAnchor.setAttribute("download", `ALZINO_ERP_BACKUP_${dateStr}.json`);
     document.body.appendChild(downloadAnchor);
     downloadAnchor.click();
     downloadAnchor.remove();
+    window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
   };
 
   const exportCollections = () => ({
@@ -408,7 +415,9 @@ export default function SettingsBackup({
     Expenses: expenses,
     Invoices: invoices,
     'Warranty Claims': warrantyClaims,
-    'Sync Recovery': cloudRecoveryDrafts
+    'Sync Recovery': cloudRecoveryDrafts,
+    'Product Options': [getCustomTaxonomy()],
+    Technicians: getCustomTechnicians().map(name => ({ name }))
   });
 
   const printableValue = (value, depth = 0) => {
@@ -475,8 +484,9 @@ export default function SettingsBackup({
       fileReader.onload = (event) => {
         try {
           const parsed = JSON.parse(event.target.result);
-          if (parsed.inventory && parsed.invoices) {
-            if (confirm("Restore this database backup? Existing unsaved entries will be overwritten with the backup file.")) {
+          const validation = validateBackupPayload(parsed);
+          if (validation.valid) {
+            if (confirm("Restore this database backup? Current store data on this device will be replaced and the restored data will sync to the shop cloud.")) {
               if (parsed.shopConfig) setShopConfig(parsed.shopConfig);
               if (parsed.inventory) setInventory(parsed.inventory);
               if (parsed.usedPurchases) setUsedPurchases(parsed.usedPurchases);
@@ -486,13 +496,15 @@ export default function SettingsBackup({
               if (parsed.expenses) setExpenses(parsed.expenses);
               if (parsed.invoices) setInvoices(parsed.invoices);
               if (parsed.warrantyClaims) setWarrantyClaims?.(parsed.warrantyClaims);
+              if (parsed.customTaxonomy) applyCustomTaxonomy(parsed.customTaxonomy);
+              if (parsed.customTechnicians) applyCustomTechnicians(parsed.customTechnicians);
               alert("Backup restored successfully!");
             }
           } else {
-            alert("Invalid backup file structure.");
+            alert(`This file is not a valid ALZINO backup. ${validation.reason}`);
           }
         } catch (err) {
-          alert("Error parsing JSON backup file: " + err.message);
+          alert("This file could not be read as an ALZINO backup. Please choose a valid JSON backup file.");
         }
       };
     }
@@ -507,7 +519,7 @@ export default function SettingsBackup({
         <div className="settings-title-group" style={{ display: 'flex', alignItems: 'baseline', gap: '0.6rem' }}>
           <h2 style={{ fontSize: '1.25rem', fontWeight: 800 }}>Store Settings & Backup</h2>
           <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)', fontFamily: 'var(--font-mono)' }}>
-            Offline SQLite / Local Storage
+            Cloud-synced store · on-device recovery copy
           </span>
         </div>
 

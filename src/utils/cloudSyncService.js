@@ -6,6 +6,7 @@ import { getProductSellingPrice } from './storefrontProductRules';
 import { sanitizePublicSpecifications } from './productSpecifications';
 import { resolveCloudSnapshot } from './cloudSyncSnapshot';
 import { prepareCloudOverwrite } from './cloudRecovery';
+import { getCloudSyncMessage } from './cloudSyncMessages';
 
 const STORE_STATE_TABLE = 'store_state';
 
@@ -402,21 +403,21 @@ export const pushCollectionToCloud = (key, data) => {
   };
   pendingCloudWrites.set(key, pending);
   setPendingMarker(key, pending.baseVersion);
-  emitCloudSyncStatus(key, 'queued');
+  emitCloudSyncStatus(key, 'queued', 'Saving changes to the cloud…');
   if (retryTimers[key]) clearTimeout(retryTimers[key]);
 
   debounceTimers[key] = setTimeout(async () => {
     const currentPending = pendingCloudWrites.get(key);
     if (!currentPending || currentPending.serialized !== serialized) return;
     try {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        emitCloudSyncStatus(key, 'paused', getCloudSyncMessage(null, { online: false }));
+        return;
+      }
       const client = getSupabaseClient();
       const orgId = await getActiveOrgId(client);
       if (!orgId) {
         emitCloudSyncStatus(key, 'paused', 'Waiting for authorized cloud access. Your changes are saved on this device.');
-        return;
-      }
-      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-        emitCloudSyncStatus(key, 'paused', 'You are offline. Your changes are saved on this device and will sync when online.');
         return;
       }
       const scope = scopeKey(orgId, key);
@@ -534,8 +535,7 @@ export const pushCollectionToCloud = (key, data) => {
       if (failedPending?.serialized === serialized) {
         failedPending.attempts = (failedPending.attempts || 0) + 1;
         setPendingMarker(key, failedPending.baseVersion);
-        const message = err?.message || 'Cloud save failed. Your changes remain on this device.';
-        emitCloudSyncStatus(key, 'error', `${message} Retrying automatically.`);
+        emitCloudSyncStatus(key, 'error', `${getCloudSyncMessage(err, { online: typeof navigator === 'undefined' || navigator.onLine !== false })} Retrying automatically.`);
         const delay = Math.min(60_000, 1_000 * (2 ** Math.min(failedPending.attempts - 1, 6)));
         if (retryTimers[key]) clearTimeout(retryTimers[key]);
         retryTimers[key] = setTimeout(() => {
@@ -826,7 +826,9 @@ export const subscribeRealtimeSync = (setters = {}) => {
         pullAllFromCloud(setters).then(result => {
           if (cancelled || channel !== nextChannel) return;
           if (result.success) emitCloudSyncStatus('REALTIME', 'saved');
-          else emitCloudSyncStatus('REALTIME', 'paused', result.error || result.reason || 'Live updates reconnected, but cloud records could not be refreshed.');
+          else emitCloudSyncStatus('REALTIME', 'paused', result.error
+            ? getCloudSyncMessage(result.error, { online: typeof navigator === 'undefined' || navigator.onLine !== false, operation: 'load' })
+            : result.reason || 'Live updates reconnected, but cloud records could not be refreshed.');
         }).catch(reportReconnectFailure);
         return;
       }

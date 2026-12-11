@@ -3,6 +3,9 @@ import { createRoot } from 'react-dom/client'
 import './index.css'
 import App from './App.jsx'
 import { CHUNK_RELOAD_COOLDOWN_MS, shouldReloadAfterChunkFailure } from './utils/chunkReload.js'
+import { getAuthenticatorIdentity } from './utils/authenticatorSession.js'
+import { loadFromSsdIndexedDb } from './utils/syncAndStorageEngine.js'
+import { orgScopedRecoveryKey, restoreMissingOrgRecoveryData } from './utils/orgScopedRecovery.js'
 
 const CHUNK_RELOAD_KEY = 'ALZINO_ERP_CHUNK_RELOAD_AT'
 let chunkReloadAttempted = false
@@ -29,11 +32,38 @@ if ('serviceWorker' in navigator) {
   })
 }
 
-createRoot(document.getElementById('root')).render(
-  <StrictMode>
-    <App />
-  </StrictMode>,
-)
+const root = createRoot(document.getElementById('root'))
+const mountApplication = async () => {
+  let identity = null
+  try { identity = getAuthenticatorIdentity() } catch (error) {
+    console.warn('The saved store session could not be checked before local recovery.', error)
+  }
+  if (identity?.organizationId) {
+    let timeoutId
+    try {
+      const snapshot = await Promise.race([
+        loadFromSsdIndexedDb(orgScopedRecoveryKey(identity.organizationId)),
+        new Promise(resolve => { timeoutId = window.setTimeout(() => resolve(null), 1200) })
+      ])
+      restoreMissingOrgRecoveryData({
+        snapshot,
+        organizationId: identity.organizationId,
+        storage: window.localStorage,
+        keys: ['SHOP_CONFIG', 'INVENTORY', 'USED_PURCHASES', 'REPAIR_JOBS', 'CUSTOMERS', 'SUPPLIERS', 'EXPENSES', 'INVOICES', 'WARRANTY_CLAIMS', 'CUSTOM_TAXONOMY', 'CUSTOM_TECHNICIANS']
+      })
+    } catch (error) {
+      console.warn('Local recovery snapshot could not be opened:', error)
+    } finally {
+      if (timeoutId) window.clearTimeout(timeoutId)
+    }
+  }
+  root.render(
+    <StrictMode>
+      <App />
+    </StrictMode>,
+  )
+}
+mountApplication()
 
 window.setTimeout(() => {
   try { window.sessionStorage.removeItem(CHUNK_RELOAD_KEY) } catch {}
