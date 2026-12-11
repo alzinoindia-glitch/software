@@ -3,6 +3,40 @@ export const normalizeSupplierName = value => String(value || '')
   .replace(/\b(private limited|pvt ltd|limited|ltd)\b/g, ' ')
   .replace(/[^a-z0-9]/g, '');
 
+// Rebuild directory shells for suppliers still referenced by stock after a
+// supplier-directory restore. These shells deliberately contain no bills,
+// payments, contact details, or balances: those must come from source records.
+export const recoverSupplierProfilesFromInventory = (suppliers = [], inventory = []) => {
+  const known = new Set((suppliers || []).map(supplier => normalizeSupplierName(supplier?.name)).filter(Boolean));
+  const recovered = [];
+  for (const product of inventory || []) {
+    const sources = [
+      { id: product?.supplierId, name: product?.supplierName },
+      ...(Array.isArray(product?.supplierPurchases) ? product.supplierPurchases.map(purchase => ({ id: purchase?.supplierId, name: purchase?.supplierName })) : []),
+      ...(Array.isArray(product?.units) ? product.units.map(unit => ({ id: unit?.supplierId, name: unit?.supplierName })) : [])
+    ];
+    for (const source of sources) {
+      const name = String(source?.name || '').trim();
+      const normalizedName = normalizeSupplierName(name);
+      if (!normalizedName || known.has(normalizedName)) continue;
+      known.add(normalizedName);
+      recovered.push({
+        id: String(source.id || `SUP-RECOVERED-${normalizedName}`),
+        name,
+        contactPerson: '',
+        phone: '',
+        city: '',
+        gstin: '',
+        balancePayable: 0,
+        purchaseBills: [],
+        payments: [],
+        recoveredFromInventory: true
+      });
+    }
+  }
+  return recovered;
+};
+
 export const normalizeSupplierPhone = value => {
   const digits = String(value || '').replace(/\D/g, '');
   if (!digits) return '';

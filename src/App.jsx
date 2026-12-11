@@ -23,6 +23,7 @@ const ProductScanDetailsModal = lazy(() => import('./components/ProductScanDetai
 import { findProductFromScan, STANDARD_PRODUCT_TERMS_PRESETS, normalizeProductTerms } from './utils/productTerms';
 import { applyCustomTaxonomy, applyCustomTechnicians, getCustomTaxonomy, getCustomTechnicians } from './utils/customTaxonomy';
 import { mergeCloudPayloads } from './utils/mergeCloudPayloads';
+import { recoverSupplierProfilesFromInventory } from './utils/supplierIdentity';
 import { 
   pullAllFromCloud, 
   pushCollectionToCloud, 
@@ -424,6 +425,16 @@ export default function App() {
     setStorageData('SUPPLIERS', suppliers); 
     if (cloudHydrated) pushCollectionToCloud('SUPPLIERS', suppliers);
   }, [suppliers, cloudHydrated]);
+
+  // Supplier directory payloads can be lost independently of inventory. Keep
+  // supplier names still referenced by stock visible in the directory and
+  // product selectors, without inventing bill, payment, contact, or balance
+  // data. The admin can then reconcile the profile from source documents.
+  useEffect(() => {
+    if (!cloudHydrated) return;
+    const recovered = recoverSupplierProfilesFromInventory(suppliers, inventory);
+    if (recovered.length) setSuppliers(previous => [...previous, ...recoverSupplierProfilesFromInventory(previous, inventory)]);
+  }, [cloudHydrated, inventory, suppliers]);
   useEffect(() => { 
     setStorageData('EXPENSES', expenses); 
     if (cloudHydrated) pushCollectionToCloud('EXPENSES', expenses);
