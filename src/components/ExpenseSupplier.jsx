@@ -157,9 +157,6 @@ export default function ExpenseSupplier({
   const [editingSupplierId, setEditingSupplierId] = useState('');
   const [supplierSearch, setSupplierSearch] = useState('');
   const [selectedSupplierProfileId, setSelectedSupplierProfileId] = useState('');
-  const [supplierReorderLines, setSupplierReorderLines] = useState([]);
-  const [reorderProductId, setReorderProductId] = useState('');
-  const [reorderQuantity, setReorderQuantity] = useState('1');
   const [suppName, setSuppName] = useState('');
   const [suppContact, setSuppContact] = useState('');
   const [suppPhone, setSuppPhone] = useState('');
@@ -838,7 +835,6 @@ export default function ExpenseSupplier({
     setInwardGstHint(null);
     setInwardInvoiceNumber('');
     setInwardDate(getLocalDateString());
-    setSupplierReorderLines([]);
     } finally {
       stockInwardSubmittingRef.current = false;
       setIsSavingInward(false);
@@ -1089,26 +1085,11 @@ export default function ExpenseSupplier({
       row.sold = selectedSupplierSales.products.get(String(product.id))?.quantity || 0;
       row.unattributedSold = unattributedSupplierSales.get(String(product.id)) || 0;
       row.buyPrice = Number(product.buyPrice || 0);
-      row.lowStockThreshold = Number(product.lowStockThreshold || 2);
-      row.reorderQuantity = Math.max(1, row.lowStockThreshold - row.currentStock);
       row.lastUnitCost ??= Number(product.buyCostEntered ?? product.buyPrice ?? 0);
     });
     return [...rows.values()].sort((a, b) => String(a.productName).localeCompare(String(b.productName)));
   })();
-  const addSupplierReorderLine = (productId, quantity = 1) => {
-    if (!productId) return;
-    const parsedQuantity = Math.max(1, Number.parseInt(quantity, 10) || 1);
-    setSupplierReorderLines(previous => {
-      const existing = previous.find(line => String(line.productId) === String(productId));
-      return existing
-        ? previous.map(line => String(line.productId) === String(productId) ? { ...line, quantity: Number(line.quantity || 0) + parsedQuantity } : line)
-        : [...previous, { productId: String(productId), quantity: parsedQuantity }];
-    });
-    setReorderProductId('');
-    setReorderQuantity('1');
-  };
   const openSupplierProfile = supplierId => {
-    setSupplierReorderLines([]);
     setReorderProductId('');
     setReorderQuantity('1');
     setSelectedSupplierProfileId(supplierId);
@@ -1333,7 +1314,6 @@ export default function ExpenseSupplier({
                 {role === 'admin' && <button type="button" className="btn-outline" disabled={selectedSupplierTotalDue <= 0} onClick={() => { setSupplierPaymentAmount(''); setSupplierPaymentMode('Cash'); setSupplierPaymentReference(''); setSupplierPaymentNote(''); setShowSupplierPaymentModal(true); }}>Record payment</button>}
                 <button type="button" className="btn-outline" onClick={() => { setSelectedSupplierProfileId(''); editSupplier(selectedSupplier); }}>Edit supplier</button>
                 <button type="button" className="btn-primary" onClick={() => { setSelectedSupplierProfileId(''); openInwardForSupplier(selectedSupplier.id); }}><Plus size={14} /> Add bill</button>
-                <button type="button" className="btn-outline" disabled={!supplierReorderLines.length} onClick={() => { openInwardForSupplier(selectedSupplier.id, supplierReorderLines); setSelectedSupplierProfileId(''); }}>Create bill from reorder list ({supplierReorderLines.length})</button>
                 <button type="button" className="btn-outline" aria-label="Close supplier profile" onClick={() => setSelectedSupplierProfileId('')}><X size={17} /></button>
               </div>
             </header>
@@ -1353,39 +1333,23 @@ export default function ExpenseSupplier({
 
             <section style={{ marginTop: 16 }}>
               <h3 style={{ margin: '0 0 8px', fontSize: '0.98rem' }}>Inventory linked to this supplier</h3>
-              <p style={{ margin: '-2px 0 8px', color: 'var(--text-secondary)', fontSize: '0.78rem' }}>Compare the latest quantity received with stock still available and units sold before adding the next bill.</p>
+              <p style={{ margin: '-2px 0 8px', color: 'var(--text-secondary)', fontSize: '0.78rem' }}>Purchase lines are linked to existing products. Supplier-specific stock left and units sold are shown only when saved stock records can trace them; otherwise the source is marked unknown.</p>
               <div style={{ overflowX: 'auto', border: '1px solid var(--border-color)', borderRadius: 10 }}>
                 <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.8rem', minWidth: 920 }}>
-                  <thead><tr style={{ textAlign: 'left', color: 'var(--text-secondary)', borderBottom: '1px solid var(--border-color)' }}><th style={{ padding: 9 }}>Product</th><th style={{ padding: 9 }}>Category</th><th style={{ padding: 9 }}>Received total</th><th style={{ padding: 9 }}>Last bill qty</th><th style={{ padding: 9 }}>Supplier stock left</th><th style={{ padding: 9 }}>Current total stock</th><th style={{ padding: 9 }}>Sold from supplier</th><th style={{ padding: 9 }}>Mixed-source sales not traced</th><th style={{ padding: 9 }}>Last received</th><th style={{ padding: 9 }}>Last buy cost / unit</th><th style={{ padding: 9 }}>Reorder</th></tr></thead>
+                  <thead><tr style={{ textAlign: 'left', color: 'var(--text-secondary)', borderBottom: '1px solid var(--border-color)' }}><th style={{ padding: 9 }}>Product</th><th style={{ padding: 9 }}>Category</th><th style={{ padding: 9 }}>Received total</th><th style={{ padding: 9 }}>Last bill qty</th><th style={{ padding: 9 }}>Supplier stock left</th><th style={{ padding: 9 }}>Current total stock</th><th style={{ padding: 9 }}>Sold from supplier</th><th style={{ padding: 9 }}>Mixed-source sales not traced</th><th style={{ padding: 9 }}>Last received</th><th style={{ padding: 9 }}>Last buy cost / unit</th></tr></thead>
                   <tbody>{selectedSupplierInventory.length ? selectedSupplierInventory.map(product => <tr key={product.key} style={{ borderBottom: '1px solid var(--border-color)' }}>
                     <td style={{ padding: 9, fontWeight: 700 }}>{product.productName}{!product.currentStock && product.currentStock !== 0 ? <small style={{ display: 'block', color: 'var(--status-red)' }}>Product not found in inventory</small> : null}</td>
                     <td style={{ padding: 9 }}>{product.category || '—'}</td>
                     <td style={{ padding: 9 }}>{product.purchased}</td>
                     <td style={{ padding: 9, fontWeight: 700 }}>{product.lastPurchaseQuantity || '—'}{product.lastPurchaseInvoiceNumber ? <small style={{ display: 'block', color: 'var(--text-secondary)' }}>{product.lastPurchaseInvoiceNumber}</small> : null}</td>
                     <td style={{ padding: 9 }}>{product.linkedStock == null ? 'Not batch-tracked' : product.linkedStock}</td>
-                    <td style={{ padding: 9 }}>{product.currentStock ?? '—'}{product.currentStock != null ? <small style={{ display: 'block', color: Number(product.currentStock) <= Number(product.lowStockThreshold || 2) ? 'var(--status-red)' : 'var(--status-green)' }}>{Number(product.currentStock) <= Number(product.lowStockThreshold || 2) ? 'Reorder recommended' : 'Stock sufficient'}</small> : null}</td>
+                    <td style={{ padding: 9 }}>{product.currentStock ?? '—'}</td>
                     <td style={{ padding: 9 }}>{product.sold || 0}</td>
                     <td style={{ padding: 9 }}>{product.unattributedSold ? `${product.unattributedSold} · source unknown` : '—'}</td>
                     <td style={{ padding: 9 }}>{product.lastPurchaseDate || '—'}</td>
                     <td style={{ padding: 9 }}>{product.lastPurchaseUnitCost == null ? '—' : `₹${Number(product.lastPurchaseUnitCost).toLocaleString('en-IN')}`}</td>
-                    <td style={{ padding: 9 }}>{product.productId ? <button type="button" className="btn-outline" onClick={() => addSupplierReorderLine(product.productId, product.reorderQuantity || 1)}>Add {product.reorderQuantity || 1}</button> : '—'}</td>
-                  </tr>) : <tr><td colSpan="11" style={{ padding: 14, textAlign: 'center', color: 'var(--text-secondary)' }}>No supplier-linked stock or purchase lines have been recorded.</td></tr>}</tbody>
+                  </tr>) : <tr><td colSpan="10" style={{ padding: 14, textAlign: 'center', color: 'var(--text-secondary)' }}>No supplier-linked stock or purchase lines have been recorded.</td></tr>}</tbody>
                 </table>
-              </div>
-              <div style={{ marginTop: 10, padding: 10, border: '1px solid var(--border-color)', borderRadius: 10, background: 'var(--surface-secondary, var(--surface-primary))' }}>
-                <strong style={{ fontSize: '0.84rem' }}>Supplier reorder list</strong>
-                <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0,1fr) minmax(70px,90px) auto', gap: 8, marginTop: 8 }}>
-                  <select className="input-field" value={reorderProductId} onChange={event => setReorderProductId(event.target.value)} aria-label="Choose inventory product to reorder">
-                    <option value="">Choose any inventory product</option>
-                    {inventory.map(product => <option key={product.id} value={product.id}>{product.brand} · {product.name} · Stock {product.stock}</option>)}
-                  </select>
-                  <input className="input-field" type="number" min="1" step="1" value={reorderQuantity} onChange={event => setReorderQuantity(event.target.value)} aria-label="Reorder quantity" />
-                  <button type="button" className="btn-outline" disabled={!reorderProductId} onClick={() => addSupplierReorderLine(reorderProductId, reorderQuantity)}><Plus size={14} /> Add to list</button>
-                </div>
-                {supplierReorderLines.length ? <div style={{ display: 'grid', gap: 5, marginTop: 8 }}>{supplierReorderLines.map(line => {
-                  const product = inventory.find(item => String(item.id) === String(line.productId));
-                  return <div key={line.productId} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, padding: '0.4rem 0.55rem', border: '1px solid var(--border-color)', borderRadius: 7, fontSize: '0.78rem' }}><span>{product?.name || 'Product'} · stock {product?.stock ?? '—'}</span><div style={{ display: 'flex', alignItems: 'center', gap: 6 }}><label>Qty <input className="input-field" type="number" min="1" step="1" value={line.quantity} onChange={event => setSupplierReorderLines(previous => previous.map(item => item.productId === line.productId ? { ...item, quantity: Math.max(1, Number.parseInt(event.target.value, 10) || 1) } : item))} style={{ width: 75 }} /></label><button type="button" className="btn-outline" onClick={() => setSupplierReorderLines(previous => previous.filter(item => item.productId !== line.productId))}>Remove</button></div></div>;
-                })}</div> : <div style={{ marginTop: 7, fontSize: '0.75rem', color: 'var(--text-secondary)' }}>Add low stock products above or choose any inventory item. The list becomes a draft supplier bill.</div>}
               </div>
             </section>
 
