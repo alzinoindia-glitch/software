@@ -591,7 +591,21 @@ export default function ExpenseSupplier({
         supplierName: supplier.name || ''
       };
       const matchedProduct = findMatchingInventoryVariant(inventory, proposedProduct);
-      if (matchedProduct) return { ...normalizeSupplierLineIdentifiers(line, isImeiTrackedCategory(matchedProduct.category)), productId: matchedProduct.id, isNewProduct: false, quantity, unitCost, product: matchedProduct };
+      if (matchedProduct) return {
+        ...normalizeSupplierLineIdentifiers(line, isImeiTrackedCategory(matchedProduct.category)),
+        productId: matchedProduct.id,
+        isNewProduct: false,
+        quantity,
+        unitCost,
+        product: {
+          ...matchedProduct,
+          gstRate: newProductGstRate,
+          isGst: newProductGstRate > 0,
+          hsn: proposedProduct.hsn || matchedProduct.hsn || '',
+          sellPrice: Number(line.sellPrice) || matchedProduct.sellPrice || 0,
+          sellPriceIncludesGst: line.sellPriceIncludesGst !== false
+        }
+      };
       return { ...normalizeSupplierLineIdentifiers(line, isImeiTrackedCategory(proposedProduct.category)), productId: proposedProduct.id, quantity, unitCost, product: proposedProduct };
     });
     const existingSupplier = supplier;
@@ -801,6 +815,7 @@ export default function ExpenseSupplier({
           ...(latestReceived.hsn ? { hsn: latestReceived.hsn } : {}),
           ...(latestReceived.sellPrice > 0 ? { sellPrice: latestReceived.sellPrice, sellPriceIncludesGst: latestReceived.sellPriceIncludesGst } : {})
         } : {}),
+        ...(addedQty ? { supplierId: selectedSupplierId, supplierName: supplier?.name || '' } : {}),
         imeis: imeiTracked ? [...(item.imeis || []).filter(value => !oldIdentifiers.includes(value)), ...appendedIdentifiers] : (item.imeis || []),
         serialNumbers: imeiTracked ? (item.serialNumbers || []) : [...(item.serialNumbers || []).filter(value => !oldIdentifiers.includes(value)), ...appendedIdentifiers],
         barcodes: [...(item.barcodes || []).filter(value => !oldUnitBarcodes.includes(value)), ...addedUnits.map(unit => unit.barcode)],

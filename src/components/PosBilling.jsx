@@ -46,7 +46,7 @@ import { HardwareBarcodeScannerEngine, playDeviceBeep } from '../utils/hardwareD
 const CameraBarcodeScannerModal = lazy(() => import('./CameraBarcodeScannerModal'));
 import { openWhatsAppInvoice } from '../utils/whatsappAutomation';
 import { lookupProductByBarcodeOrImei } from '../utils/productSuggestions';
-import { applySaleDiscount, getPurchaseCostBreakdown, getSalePriceBreakdown } from '../utils/gstPricing';
+import { applySaleDiscount, getPurchaseCostBreakdown, getSalePriceBreakdown, splitSaleLinesByTaxClass } from '../utils/gstPricing';
 import { findProductFromScan, STANDARD_PRODUCT_TERMS_PRESETS, normalizeProductTerms } from '../utils/productTerms';
 import { BASE_CATEGORIES, isImeiTrackedCategory, isUsedMobileProduct, normalizeProductCategory, productCategoriesMatch } from '../utils/customTaxonomy';
 import { getSupplierUnitCostBreakdown } from '../utils/supplierAccounting';
@@ -57,6 +57,7 @@ const getPosGstRate = item => {
   if (Number.isFinite(rate)) return Math.max(0, rate);
   return item?.isGst === false ? 0 : 18;
 };
+const getPosIsGst = item => item?.isGst === false ? false : (item?.isGst === true || getPosGstRate(item) > 0);
 const getPosPriceIncludesGst = (item, defaultValue) => typeof item?.priceIncludesGst === 'boolean' ? item.priceIncludesGst : defaultValue;
 
 const isMobileStockCategory = category => {
@@ -200,6 +201,7 @@ export default function PosBilling({
   const [emiVerified, setEmiVerified] = useState(false);
   const [showCheckoutModal, setShowCheckoutModal] = useState(false);
   const [completedInvoice, setCompletedInvoice] = useState(null);
+  const [completedInvoices, setCompletedInvoices] = useState([]);
 
   // Custom / Unlisted Item Modal State
   const [showAddCustomModal, setShowAddCustomModal] = useState(false);
@@ -766,10 +768,12 @@ export default function PosBilling({
   const isNonGst = billingType === 'non-gst';
   const saleLines = cart.map(item => {
     const linePriceIncludesGst = getPosPriceIncludesGst(item, priceIncludesGst);
+    const lineIsGst = getPosIsGst(item);
     return {
       item,
       priceIncludesGst: linePriceIncludesGst,
-      totals: getSalePriceBreakdown(item.rate, item.qty, getPosGstRate(item), linePriceIncludesGst, !isNonGst)
+      isGst: lineIsGst,
+      totals: getSalePriceBreakdown(item.rate, item.qty, getPosGstRate(item), linePriceIncludesGst, lineIsGst)
     };
   });
   const undiscountedGross = saleLines.reduce((sum, line) => sum + line.totals.gross, 0);
@@ -777,8 +781,12 @@ export default function PosBilling({
   const discountedTotals = applySaleDiscount(saleLines.map(line => line.totals), appliedDiscount);
   const discountedSaleLines = saleLines.map((line, index) => ({ ...line, totals: discountedTotals[index] }));
   const totalTaxable = discountedSaleLines.reduce((sum, line) => sum + line.totals.taxable, 0);
-  const subtotalBeforeTax = totalTaxable;
-  const totalGst = isNonGst ? 0 : discountedSaleLines.reduce((sum, line) => sum + line.totals.gst, 0);
+  const gstTaxable = discountedSaleLines.filter(line => line.isGst).reduce((sum, line) => sum + line.totals.taxable, 0);
+  const nonGstGross = discountedSaleLines.filter(line => !line.isGst).reduce((sum, line) => sum + line.totals.gross, 0);
+  const hasGstItems = saleLines.some(line => line.isGst);
+  const hasNonGstItems = saleLines.some(line => !line.isGst);
+  const subtotalBeforeTax = hasGstItems ? gstTaxable : totalTaxable;
+  const totalGst = discountedSaleLines.reduce((sum, line) => sum + line.totals.gst, 0);
   const grandTotal = discountedSaleLines.reduce((sum, line) => sum + line.totals.gross, 0);
   
   // Total line profit (for admin mode)
@@ -925,14 +933,12 @@ export default function PosBilling({
       return;
     }
     finalizingSaleRef.current = true;
-    const prefix = isNonGst ? 'ALZ-EST' : 'ALZ-INV';
-    const invoiceNo = getNextInvoiceNumber(invoices, prefix, 82);
     const today = getLocalDateString();
 
     // Compute GST breakdowns
-    const cgstTotal = isNonGst ? 0 : (isInterstate ? 0 : totalGst / 2);
-    const sgstTotal = isNonGst ? 0 : (isInterstate ? 0 : totalGst / 2);
-    const igstTotal = isNonGst ? 0 : (isInterstate ? totalGst : 0);
+    const cgstTotal = isInterstate ? 0 : (totalGst / 2);
+    const sgstTotal = isInterstate ? 0 : (totalGst / 2);
+    const igstTotal = isInterstate ? totalGst : 0;
 
     const isEmi = paymentMode === 'EMI';
     const isSplit = paymentMode === 'Split';
@@ -984,16 +990,15 @@ export default function PosBilling({
     } : null;
 
     const newInvoice = {
-      invoiceNo,
       date: today,
       subtotalBeforeDiscount: undiscountedGross,
-      isNonGst,
-      priceIncludesGst: !isNonGst && saleLines.every(line => line.priceIncludesGst),
-      invoiceType: isNonGst ? 'Cash Memo' : 'GST Tax Invoice',
+      isNonGst: false,
+      priceIncludesGst: saleLines.every(line => line.priceIncludesGst),
+      invoiceType: 'GST Tax Invoice',
       customerName: customerName.trim() || 'Counter Customer',
       customerPhone: customerPhone.trim(),
       customerAddress: customerAddress.trim() || 'Bodhan, Telangana',
-      customerGstin: isNonGst ? '' : customerGstin.trim(),
+      customerGstin: customerGstin.trim(),
       paymentMode: effectivePaymentMode,
       paymentStatus: paymentMode === 'Khata' ? 'KHATA_DUE' : (isEmi ? 'EMI_SANCTIONED' : (isAdvance ? 'PARTIAL' : 'PAID')),
       paymentConfirmedAt: new Date().toISOString(),
@@ -1011,7 +1016,8 @@ export default function PosBilling({
       items: cart.map(item => {
         const line = discountedSaleLines.find(saleLine => saleLine.item.id === item.id);
         const linePriceIncludesGst = line?.priceIncludesGst ?? getPosPriceIncludesGst(item, priceIncludesGst);
-        const tax = line?.totals || getSalePriceBreakdown(item.rate, item.qty, getPosGstRate(item), linePriceIncludesGst, !isNonGst);
+        const itemIsGst = getPosIsGst(item);
+        const tax = line?.totals || getSalePriceBreakdown(item.rate, item.qty, getPosGstRate(item), linePriceIncludesGst, itemIsGst);
         const cost = getCartCostBreakdown(item);
         return ({
         id: item.id,
@@ -1036,7 +1042,8 @@ export default function PosBilling({
         profitCostOfGoods: cost.profitCostTotal,
         unattributedSupplierQuantity: cost.unattributedQuantity,
         soldUnitRecords: cost.soldUnitRecords,
-        gstRate: isNonGst ? 0 : item.gstRate,
+        gstRate: itemIsGst ? getPosGstRate(item) : 0,
+        isGst: itemIsGst,
         taxable: tax.taxable,
         gstAmount: tax.gst,
         total: tax.gross,
@@ -1060,6 +1067,59 @@ export default function PosBilling({
       totalProfit,
       isInterstate,
     };
+
+    // Keep one checkout/payment, but issue separate GST and Non-GST documents.
+    const taxGroups = splitSaleLinesByTaxClass(newInvoice.items);
+    const invoiceGroups = [
+      { isNonGst: false, items: taxGroups.gst },
+      { isNonGst: true, items: taxGroups.nonGst }
+    ].filter(group => group.items.length);
+    let allocatedPaid = 0;
+    const completed = invoiceGroups.map((group, groupIndex) => {
+      const itemIds = new Set(group.items.map(item => item.id));
+      const groupLines = discountedSaleLines.filter(line => itemIds.has(line.item.id));
+      const groupGross = groupLines.reduce((sum, line) => sum + line.totals.gross, 0);
+      const groupOriginal = saleLines.filter(line => itemIds.has(line.item.id)).reduce((sum, line) => sum + line.totals.gross, 0);
+      const groupTaxable = groupLines.reduce((sum, line) => sum + line.totals.taxable, 0);
+      const groupGst = groupLines.reduce((sum, line) => sum + line.totals.gst, 0);
+      const share = grandTotal > 0 ? groupGross / grandTotal : 0;
+      const invoiceNo = getNextInvoiceNumber(invoices, group.isNonGst ? 'ALZ-EST' : 'ALZ-INV', 82);
+      const groupPaid = Math.min(groupGross, groupIndex === invoiceGroups.length - 1
+        ? Math.max(0, Math.round((actualPaid - allocatedPaid) * 100) / 100)
+        : Math.round(actualPaid * share * 100) / 100);
+      allocatedPaid += groupPaid;
+      const groupDue = Math.max(0, groupGross - groupPaid);
+      const groupItems = group.items.map(item => {
+        const line = groupLines.find(entry => entry.item.id === item.id);
+        return { ...item, gstRate: group.isNonGst ? 0 : item.gstRate, taxable: line?.totals.taxable || 0, gstAmount: group.isNonGst ? 0 : (line?.totals.gst || 0), total: line?.totals.gross || 0 };
+      });
+      return {
+        ...newInvoice,
+        invoiceNo,
+        isNonGst: group.isNonGst,
+        invoiceType: group.isNonGst ? 'Cash Memo' : 'GST Tax Invoice',
+        customerGstin: group.isNonGst ? '' : newInvoice.customerGstin,
+        priceIncludesGst: !group.isNonGst && groupLines.every(line => line.priceIncludesGst),
+        items: groupItems,
+        subtotalBeforeDiscount: groupOriginal,
+        discount: Math.max(0, groupOriginal - groupGross),
+        taxableAmount: groupTaxable,
+        cgstTotal: group.isNonGst || isInterstate ? 0 : groupGst / 2,
+        sgstTotal: group.isNonGst || isInterstate ? 0 : groupGst / 2,
+        igstTotal: group.isNonGst || !isInterstate ? 0 : groupGst,
+        grandTotal: groupGross,
+        paidAmount: groupPaid,
+        khataDue: groupDue,
+        balanceDue: groupDue,
+        cashTendered: paymentMode === 'Cash' ? groupGross + Math.max(0, cashReceived - grandTotal) * share : null,
+        changeReturned: paymentMode === 'Cash' ? Math.max(0, cashReceived - grandTotal) * share : 0,
+        advancePaid: isAdvance ? groupPaid : 0,
+        payments: isAdvance ? [{ id: `PAY-${Date.now()}-${group.isNonGst ? 'N' : 'G'}`, date: new Date().toISOString(), amount: groupPaid, mode: advancePaymentMethod, reference: advancePaymentReference.trim() }] : [],
+        emiDetails: isEmi ? { ...emiDetails, downPayment: groupPaid, loanAmount: Math.max(0, groupGross - groupPaid), monthlyEmi: Math.round(Math.max(0, groupGross - groupPaid) / (Number(emiTenureMonths) || 1)) } : null,
+        splitDetails: isSplit ? { ...splitDetails, cashAmount: Number(splitCashAmount) * share, upiAmount: Number(splitUpiAmount) * share } : null,
+        totalProfit: groupItems.reduce((sum, item) => sum + Number(item.profit || 0), 0),
+      };
+    });
 
     // Deduct stock and remove sold IMEIs (skip custom items)
     setInventory(prev => prev.map(invItem => {
@@ -1127,11 +1187,12 @@ export default function PosBilling({
     }
 
     // Save final verified invoice
-    setInvoices(prev => [newInvoice, ...prev]);
-    setCompletedInvoice(newInvoice);
+    setInvoices(prev => [...completed, ...prev]);
+    setCompletedInvoices(completed);
+    setCompletedInvoice(completed[0] || null);
 
-    if (sendInvoiceWhatsApp || (customerPhone && customerPhone.length >= 10)) {
-      openWhatsAppInvoice(newInvoice, shopConfig);
+    if (completed.length === 1 && (sendInvoiceWhatsApp || (customerPhone && customerPhone.length >= 10))) {
+      openWhatsAppInvoice(completed[0], shopConfig);
     }
 
     // Close payment modal and open final print modal
@@ -1146,7 +1207,7 @@ export default function PosBilling({
     // Auto-Print invoice based on shopConfig default printer preference
     if (shopConfig?.autoPrintOnCheckout) {
       const mode = shopConfig.defaultPrinter === 'normal-a4' ? 'a4' : (shopConfig.defaultPrinter === 'thermal-58mm' ? 'thermal-58' : 'thermal');
-      onPrintInvoice(newInvoice, mode);
+      completed.forEach(invoice => onPrintInvoice(invoice, mode));
     }
 
     // Reset cart & notes
@@ -1235,6 +1296,7 @@ export default function PosBilling({
     // If completedInvoice is currently showing this invoice, update it too
     if (completedInvoice && completedInvoice.invoiceNo === updatedInvoice.invoiceNo) {
       setCompletedInvoice(updatedInvoice);
+      setCompletedInvoices(prev => prev.map(invoice => invoice.invoiceNo === updatedInvoice.invoiceNo ? updatedInvoice : invoice));
     }
 
     setEditingInvoiceModal(false);
@@ -1427,7 +1489,8 @@ export default function PosBilling({
                   <span style={{ color: '#FFFFFF' }}>Mobile Scan</span>
                 </button>
 
-                {/* Tax Mode Segmented Pills */}
+                {/* Tax default for manually added products; saved products keep their tax class. */}
+                <span style={{ fontSize: '0.7rem', fontWeight: 700, color: 'var(--text-secondary)' }}>Custom:</span>
                 <div style={{ display: 'inline-flex', gap: '0.25rem', background: 'var(--bg-main)', padding: '3px', borderRadius: '8px', border: '1px solid var(--border-color)' }}>
                   <button
                     type="button"
@@ -1444,7 +1507,7 @@ export default function PosBilling({
                       cursor: 'pointer'
                     }}
                   >
-                    GST 18%
+                    GST
                   </button>
                   <button
                     type="button"
@@ -1461,12 +1524,12 @@ export default function PosBilling({
                       cursor: 'pointer'
                     }}
                   >
-                    CASH MEMO (0%)
+                    Non-GST
                   </button>
                 </div>
-                {billingType === 'gst' && <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: '0.7rem', fontWeight: 700, color: 'var(--text-secondary)', cursor: 'pointer' }} title="This is the GST pricing default for older products without a saved per-product price setting.">
+                {billingType === 'gst' && <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: '0.7rem', fontWeight: 700, color: 'var(--text-secondary)', cursor: 'pointer' }} title="Default for older products without a saved price setting.">
                   <input type="checkbox" checked={priceIncludesGst} onChange={event => setPriceIncludesGst(event.target.checked)} />
-                  Default price includes GST
+                  Price includes GST
                 </label>}
               </div>
 
@@ -1925,11 +1988,12 @@ export default function PosBilling({
               fontSize: '0.78rem'
             }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', color: 'var(--text-secondary)' }}>
-                <span>{isNonGst ? 'Subtotal:' : 'Taxable value:'}</span>
+                <span>{hasGstItems ? 'GST taxable:' : 'Subtotal:'}</span>
                 <span className="font-mono">₹{subtotalBeforeTax.toFixed(2)}</span>
               </div>
+              {hasGstItems && hasNonGstItems && <div style={{ display: 'flex', justifyContent: 'space-between', color: 'var(--text-secondary)' }}><span>Non-GST items:</span><span className="font-mono">₹{nonGstGross.toFixed(2)}</span></div>}
 
-              {!isNonGst ? (
+              {hasGstItems ? (
                 <div style={{ display: 'flex', justifyContent: 'space-between', color: 'var(--text-secondary)' }}>
                   <span>
                     {saleLines.length && saleLines.every(line => line.priceIncludesGst === saleLines[0].priceIncludesGst)
@@ -2608,7 +2672,7 @@ export default function PosBilling({
                   color: isNonGst ? 'var(--status-amber)' : 'var(--status-green)',
                   fontWeight: 700
                 }}>
-                  {isNonGst ? 'Non-GST Estimate' : 'GST Tax Invoice'}
+                  {saleLines.some(line => line.isGst) && saleLines.some(line => !line.isGst) ? 'GST + Non-GST bills' : (saleLines.some(line => line.isGst) ? 'GST Tax Invoice' : 'Non-GST Cash Memo')}
                 </span>
                 {customerPhone && (
                   <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', marginTop: '0.25rem' }}>
@@ -3397,11 +3461,9 @@ export default function PosBilling({
                 <CheckCircle2 size={32} />
               </div>
               <h2 style={{ fontSize: '1.4rem', marginBottom: '0.25rem' }}>
-                {completedInvoice.isNonGst ? 'Non-GST Estimate Completed!' : 'GST Tax Invoice Completed!'}
+                {completedInvoices.length > 1 ? 'Bills completed' : (completedInvoice.isNonGst ? 'Non-GST bill completed' : 'GST bill completed')}
               </h2>
-              <span className="mono-tag" style={{ fontSize: '0.85rem' }}>
-                {completedInvoice.isNonGst ? 'Estimate #' : 'Invoice #'}{completedInvoice.invoiceNo}
-              </span>
+              {completedInvoices.map(invoice => <div key={invoice.invoiceNo} className="mono-tag" style={{ fontSize: '0.8rem', margin: '0.15rem' }}>{invoice.isNonGst ? 'Non-GST' : 'GST'} · {invoice.invoiceNo} · ₹{Number(invoice.grandTotal || 0).toLocaleString('en-IN')}</div>)}
             </div>
 
             {/* Quick Bill Details */}
@@ -3419,7 +3481,7 @@ export default function PosBilling({
                   background: completedInvoice.isNonGst ? 'var(--status-amber-bg)' : 'var(--status-green-bg)',
                   color: completedInvoice.isNonGst ? 'var(--status-amber)' : 'var(--status-green)'
                 }}>
-                  {completedInvoice.isNonGst ? 'Non-GST / Estimate' : 'GST Tax Invoice'}
+                  {completedInvoices.length > 1 ? 'Separate GST and Non-GST bills' : (completedInvoice.isNonGst ? 'Non-GST' : 'GST')}
                 </span>
               </div>
               <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '0.35rem' }}>
@@ -3451,13 +3513,13 @@ export default function PosBilling({
               <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '0.35rem' }}>
                 <span style={{ color: 'var(--text-secondary)' }}>Amount Paid:</span>
                 <span style={{ fontWeight: 800, color: 'var(--accent-primary)', fontSize: '1.05rem', fontFamily: 'var(--font-mono)' }}>
-                  ₹{completedInvoice.paidAmount.toLocaleString()}
+                  ₹{completedInvoices.reduce((sum, invoice) => sum + Number(invoice.paidAmount || 0), 0).toLocaleString()}
                 </span>
               </div>
-              {completedInvoice.khataDue > 0 && (
+              {completedInvoices.some(invoice => invoice.khataDue > 0) && (
                 <div style={{ display: 'flex', justifyContent: 'space-between', color: 'var(--status-red)' }}>
                   <span>Added to Khata (Due):</span>
-                  <span style={{ fontWeight: 700, fontFamily: 'var(--font-mono)' }}>₹{completedInvoice.khataDue.toLocaleString()}</span>
+                  <span style={{ fontWeight: 700, fontFamily: 'var(--font-mono)' }}>₹{completedInvoices.reduce((sum, invoice) => sum + Number(invoice.khataDue || 0), 0).toLocaleString()}</span>
                 </div>
               )}
             </div>
@@ -3467,41 +3529,41 @@ export default function PosBilling({
               <button
                 onClick={() => {
                   setShowCheckoutModal(false);
-                  onPrintInvoice(completedInvoice, 'thermal');
+                  completedInvoices.forEach(invoice => onPrintInvoice(invoice, 'thermal'));
                 }}
                 className="btn-primary"
                 style={{ width: '100%', justifyContent: 'center', padding: '0.75rem' }}
               >
                 <Printer size={18} />
-                <span>Print 3" (80mm) Thermal {completedInvoice.isNonGst ? 'Cash Memo' : 'Receipt'}</span>
+                <span>Print 80mm {completedInvoices.length > 1 ? 'both bills' : (completedInvoice.isNonGst ? 'cash memo' : 'receipt')}</span>
               </button>
 
               <button
                 onClick={() => {
                   setShowCheckoutModal(false);
-                  onPrintInvoice(completedInvoice, 'thermal-58');
+                  completedInvoices.forEach(invoice => onPrintInvoice(invoice, 'thermal-58'));
                 }}
                 className="btn-secondary"
                 style={{ width: '100%', justifyContent: 'center', padding: '0.65rem' }}
               >
                 <Printer size={16} />
-                <span>Print 2" (58mm) Compact Thermal</span>
+                <span>Print 58mm {completedInvoices.length > 1 ? 'both bills' : 'receipt'}</span>
               </button>
 
               <button
                 onClick={() => {
                   setShowCheckoutModal(false);
-                  onPrintInvoice(completedInvoice, 'a4');
+                  completedInvoices.forEach(invoice => onPrintInvoice(invoice, 'a4'));
                 }}
                 className="btn-secondary"
                 style={{ width: '100%', justifyContent: 'center', padding: '0.75rem', borderColor: 'var(--border-accent)' }}
               >
                 <FileText size={18} color="var(--accent-primary)" />
-                <span>Print Official A4 {completedInvoice.isNonGst ? 'Estimate Bill' : 'GST Tax Invoice'}</span>
+                <span>Print A4 {completedInvoices.length > 1 ? 'both bills' : (completedInvoice.isNonGst ? 'cash memo' : 'GST invoice')}</span>
               </button>
 
               {/* Edit Invoice Button */}
-              <button
+              {completedInvoices.length === 1 && <button
                 onClick={() => {
                   setShowCheckoutModal(false);
                   handleOpenEditInvoice(completedInvoice);
@@ -3511,9 +3573,9 @@ export default function PosBilling({
               >
                 <Edit2 size={15} />
                 <span>✏️ Edit Customer / Price / Warranty on this Bill</span>
-              </button>
+              </button>}
 
-              {completedInvoice && (
+              {completedInvoices.length === 1 && completedInvoice && (
                 <button
                   type="button"
                   onClick={() => openWhatsAppInvoice(completedInvoice, shopConfig)}
