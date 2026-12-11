@@ -8,6 +8,12 @@ const amount = value => {
 const roundMoney = value => Math.round((amount(value) + Number.EPSILON) * 100) / 100;
 const hasValue = value => value !== undefined && value !== null && value !== '' && Number.isFinite(Number(value));
 
+// POS's live estimate is a gross sale margin: final amount charged minus the
+// purchase cost recorded for the sold units. Keep the calculation centralized
+// so discounts and positive/negative signs are handled consistently.
+export const getGrossSaleProfit = (finalSaleAmount, purchaseCost) =>
+  roundMoney(amount(finalSaleAmount) - amount(purchaseCost));
+
 const getLineSaleBreakdown = (item, invoice) => {
   const quantity = Math.max(0, amount(item?.qty));
   const gross = hasValue(item?.total)

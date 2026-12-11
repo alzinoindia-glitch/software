@@ -1,8 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { getInvoiceProfitSummary } from '../src/utils/profitAccounting.js';
+import { getGrossSaleProfit, getInvoiceProfitSummary } from '../src/utils/profitAccounting.js';
 import { getSecondHandMarginBreakdown } from '../src/utils/gstPricing.js';
 import { getReturnProfitBasis, sumReturnProfitAdjustments } from '../src/utils/returnAccounting.js';
+
+test('POS gross margin uses final discounted amount minus recorded purchase cost', () => {
+  assert.equal(getGrossSaleProfit(4600, 4290), 310);
+  assert.equal(getGrossSaleProfit(7490 - 2890, 4290), 310);
+  assert.equal(getGrossSaleProfit(4000, 4290), -290);
+});
 
 test('calculates margin from final billed sale and cost after confirmed ITC', () => {
   const summary = getInvoiceProfitSummary({
