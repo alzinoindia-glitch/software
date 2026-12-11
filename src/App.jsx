@@ -1,4 +1,4 @@
-import React, { lazy, Suspense, useState, useEffect, useCallback } from 'react';
+import React, { lazy, Suspense, useState, useEffect, useCallback, useRef } from 'react';
 import Header from './components/Header';
 const ExecutiveDashboard = lazy(() => import('./components/ExecutiveDashboard'));
 const PosBilling = lazy(() => import('./components/PosBilling'));
@@ -24,6 +24,8 @@ import { findProductFromScan, STANDARD_PRODUCT_TERMS_PRESETS, normalizeProductTe
 import { applyCustomTaxonomy, applyCustomTechnicians, getCustomTaxonomy, getCustomTechnicians } from './utils/customTaxonomy';
 import { mergeCloudPayloads } from './utils/mergeCloudPayloads';
 import { recoverSupplierProfilesFromInventory } from './utils/supplierIdentity';
+import { getCloudSyncMessage } from './utils/cloudSyncMessages';
+import { saveToSsdIndexedDb } from './utils/syncAndStorageEngine';
 import { 
   pullAllFromCloud, 
   pushCollectionToCloud, 
@@ -199,6 +201,8 @@ export default function App() {
   const [cloudHydrated, setCloudHydrated] = useState(false);
   const [cloudHydrationPending, setCloudHydrationPending] = useState(false);
   const [cloudSyncStatus, setCloudSyncStatus] = useState({});
+  const [isOnline, setIsOnline] = useState(() => typeof navigator === 'undefined' || navigator.onLine !== false);
+  const [customOptionsRevision, setCustomOptionsRevision] = useState(0);
   const [cloudRecoveryDrafts, setCloudRecoveryDrafts] = useState(() => {
     try {
       return Object.keys(localStorage)
@@ -211,9 +215,20 @@ export default function App() {
       return [];
     }
   });
+  const localRecoveryTimer = useRef(null);
   const [productPolicyCleanupReady, setProductPolicyCleanupReady] = useState(false);
   const [cashierTargetPath, setCashierTargetPath] = useState(() => window.location.pathname);
   const [activeTab, setActiveTab] = useState(() => initialRoute.tab !== 'storefront' ? initialRoute.tab : 'dashboard');
+
+  useEffect(() => {
+    const markCustomOptionsChanged = () => setCustomOptionsRevision(revision => revision + 1);
+    window.addEventListener('alzino:taxonomy-updated', markCustomOptionsChanged);
+    window.addEventListener('alzino:technicians-updated', markCustomOptionsChanged);
+    return () => {
+      window.removeEventListener('alzino:taxonomy-updated', markCustomOptionsChanged);
+      window.removeEventListener('alzino:technicians-updated', markCustomOptionsChanged);
+    };
+  }, []);
 
   // Keep browser titles and share metadata aligned with the active portal.
   // The static HTML defaults to the public storefront for link preview crawlers.
@@ -448,6 +463,41 @@ export default function App() {
     if (cloudHydrated) pushCollectionToCloud('WARRANTY_CLAIMS', warrantyClaims);
   }, [warrantyClaims, cloudHydrated]);
 
+  // Keep a tenant-scoped IndexedDB recovery snapshot after a successful cloud
+  // load. It can restore this shop's missing/corrupt localStorage on startup,
+  // but can never seed one shop's data into another shop's browser session.
+  useEffect(() => {
+    if (!cloudHydrated) return undefined;
+    const organizationId = getAuthenticatorIdentity()?.organizationId;
+    if (!organizationId) return undefined;
+    if (localRecoveryTimer.current) clearTimeout(localRecoveryTimer.current);
+    const snapshot = {
+      organizationId: String(organizationId),
+      savedAt: new Date().toISOString(),
+      domains: {
+        SHOP_CONFIG: shopConfig,
+        INVENTORY: inventory,
+        USED_PURCHASES: usedPurchases,
+        REPAIR_JOBS: repairJobs,
+        CUSTOMERS: customers,
+        SUPPLIERS: suppliers,
+        EXPENSES: expenses,
+        INVOICES: invoices,
+        WARRANTY_CLAIMS: warrantyClaims,
+        CUSTOM_TAXONOMY: getCustomTaxonomy(),
+        CUSTOM_TECHNICIANS: getCustomTechnicians()
+      }
+    };
+    localRecoveryTimer.current = setTimeout(() => {
+      saveToSsdIndexedDb(`ALZINO_ERP_ORG_RECOVERY_${String(organizationId)}`, snapshot);
+      localRecoveryTimer.current = null;
+    }, 1500);
+    return () => {
+      if (localRecoveryTimer.current) clearTimeout(localRecoveryTimer.current);
+      localRecoveryTimer.current = null;
+    };
+  }, [cloudHydrated, customOptionsRevision, shopConfig, inventory, usedPurchases, repairJobs, customers, suppliers, expenses, invoices, warrantyClaims]);
+
   useEffect(() => {
     if (!cloudHydrated) return;
     pushCollectionToCloud('CUSTOM_TAXONOMY', getCustomTaxonomy());
@@ -536,7 +586,7 @@ export default function App() {
           return;
         }
         const message = result.error
-          ? `Store data could not be loaded from the cloud: ${result.error}`
+          ? getCloudSyncMessage(result.error, { online: typeof navigator === 'undefined' || navigator.onLine !== false, operation: 'load' })
           : result.reason || 'Cloud data could not be loaded. Retry before editing store records.';
         window.dispatchEvent(new CustomEvent('alzino-cloud-sync-status', {
           detail: { key: 'CLOUD', status: result.error ? 'error' : 'paused', message, at: new Date().toISOString() }
@@ -544,7 +594,7 @@ export default function App() {
       } catch (error) {
         if (cancelled || attempt !== hydrationGeneration) return;
         window.dispatchEvent(new CustomEvent('alzino-cloud-sync-status', {
-          detail: { key: 'CLOUD', status: 'error', message: `Store data could not be loaded from the cloud: ${error?.message || 'Connection failed.'}`, at: new Date().toISOString() }
+          detail: { key: 'CLOUD', status: 'error', message: getCloudSyncMessage(error, { online: typeof navigator === 'undefined' || navigator.onLine !== false, operation: 'load' }), at: new Date().toISOString() }
         }));
       } finally {
         if (!cancelled && attempt === hydrationGeneration) {
@@ -563,7 +613,7 @@ export default function App() {
         const result = await pullAllFromCloud(setters);
         if (!result.success && !cancelled) {
           window.dispatchEvent(new CustomEvent('alzino-cloud-sync-status', {
-            detail: { key: 'CLOUD', status: 'paused', message: result.reason || result.error || 'Waiting for cloud connection.', at: new Date().toISOString() }
+            detail: { key: 'CLOUD', status: 'paused', message: result.reason || (result.error ? getCloudSyncMessage(result.error, { online: typeof navigator === 'undefined' || navigator.onLine !== false, operation: 'load' }) : 'Waiting for cloud connection.'), at: new Date().toISOString() }
           }));
         }
       }, 250);
@@ -687,17 +737,23 @@ export default function App() {
         const next = { ...current };
         if (status === 'saved') delete next[key];
         else if (status === 'conflict') delete next[key];
-        else if (['error', 'paused'].includes(status)) next[key] = { status, message, at };
+        else if (['queued', 'error', 'paused'].includes(status)) next[key] = { status, message, at };
         return next;
       });
     };
     const retryWhenConnected = () => retryPendingCloudWrites();
+    const handleOnline = () => setIsOnline(true);
+    const handleOffline = () => setIsOnline(false);
     window.addEventListener('alzino-cloud-sync-status', handleSyncStatus);
     window.addEventListener('online', retryWhenConnected);
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
     window.addEventListener('alzino-cloud-auth-ready', retryWhenConnected);
     return () => {
       window.removeEventListener('alzino-cloud-sync-status', handleSyncStatus);
       window.removeEventListener('online', retryWhenConnected);
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
       window.removeEventListener('alzino-cloud-auth-ready', retryWhenConnected);
     };
   }, []);
@@ -848,7 +904,7 @@ export default function App() {
             onNavigatePortal={handleNavigatePortal}
           />
 
-          {Object.keys(cloudSyncStatus).length > 0 && (
+          {(!isOnline || Object.keys(cloudSyncStatus).length > 0) && (
             <section
               role="status"
               aria-live="polite"
@@ -861,14 +917,14 @@ export default function App() {
               }}
             >
               <span>
-                <strong>Cloud sync is pending.</strong>{' '}
-                {Object.values(cloudSyncStatus).map(item => item.message).filter(Boolean).slice(-1)[0] || 'Your latest changes are saved on this device.'}
+                <strong>{!isOnline ? 'Offline mode.' : Object.values(cloudSyncStatus).some(item => ['error', 'paused'].includes(item.status)) ? 'Cloud sync needs attention.' : 'Syncing changes…'}</strong>{' '}
+                {!isOnline ? 'Your saved changes will sync when this device reconnects.' : Object.values(cloudSyncStatus).map(item => item.message).filter(Boolean).slice(-1)[0] || 'Your latest changes are saved on this device.'}
               </span>
-              <button type="button" className="btn-secondary" onClick={() => {
+              <button type="button" className="btn-secondary" disabled={!isOnline} onClick={() => {
                 if (cloudSyncStatus.CLOUD || cloudSyncStatus.REALTIME) window.dispatchEvent(new Event('alzino-cloud-hydration-retry'));
                 else retryPendingCloudWrites();
               }}>
-                Sync now
+                {isOnline ? 'Sync now' : 'Waiting for connection'}
               </button>
             </section>
           )}
