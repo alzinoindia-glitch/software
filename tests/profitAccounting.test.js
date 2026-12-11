@@ -4,7 +4,7 @@ import { getInvoiceProfitSummary } from '../src/utils/profitAccounting.js';
 import { getSecondHandMarginBreakdown } from '../src/utils/gstPricing.js';
 import { getReturnProfitBasis, sumReturnProfitAdjustments } from '../src/utils/returnAccounting.js';
 
-test('calculates margin from GST-exclusive sale and supplier cost', () => {
+test('calculates margin from final billed sale and cost after confirmed ITC', () => {
   const summary = getInvoiceProfitSummary({
     grandTotal: 150,
     totalProfit: 42.86,
@@ -24,8 +24,8 @@ test('calculates margin from GST-exclusive sale and supplier cost', () => {
 
   assert.equal(summary.revenue, 142.86);
   assert.equal(summary.cost, 100);
-  assert.equal(summary.profit, 42.86);
-  assert.equal(Number(summary.marginPct.toFixed(2)), 30);
+  assert.equal(summary.profit, 50);
+  assert.equal(Number(summary.marginPct.toFixed(2)), 33.33);
 });
 
 test('does not apply the invoice discount twice when tax values already include it', () => {
@@ -44,7 +44,7 @@ test('does not apply the invoice discount twice when tax values already include 
   });
 
   assert.equal(summary.revenue, 100);
-  assert.equal(summary.profit, 20);
+  assert.equal(summary.profit, 25);
 });
 
 test('derives recoverable input GST from a supplier unit cost marked GST-inclusive', () => {
@@ -62,7 +62,7 @@ test('derives recoverable input GST from a supplier unit cost marked GST-inclusi
   });
 
   assert.equal(summary.cost, 100);
-  assert.equal(summary.profit, 42.86);
+  assert.equal(summary.profit, 50);
   assert.equal(summary.costCoverageComplete, true);
 });
 
@@ -124,7 +124,7 @@ test('uses ALZ-INV-0257 sale-time cost and keeps its saved legacy GST totals', (
   assert.equal(summary.cost, 90);
   assert.equal(summary.costCoverageComplete, true);
   assert.equal(summary.revenue, 324);
-  assert.equal(summary.profit, 234);
+  assert.equal(summary.profit, 359.82);
   assert.equal(summary.lines[0].gst, 125.82);
 });
 
@@ -176,7 +176,7 @@ test('recalculates a GST invoice from taxable sales and recoverable purchase GST
 
   assert.equal(summary.revenue, 18855.93);
   assert.equal(summary.cost, 16817.8);
-  assert.equal(summary.profit, 2038.13);
+  assert.equal(summary.profit, 5432.2);
   assert.deepEqual(invoice, savedInvoice, 'historical invoice object is not modified');
 });
 
@@ -191,13 +191,35 @@ test('does not strip stale GST fields from a non-GST estimate', () => {
   assert.equal(summary.lines[0].gst, 0);
 });
 
-test('keeps purchase GST in profit cost unless the purchase snapshot says ITC was claimed', () => {
+test('uses the full recorded supplier cost when purchase ITC was not claimed', () => {
   const summary = getInvoiceProfitSummary({
     items: [{ qty: 1, total: 22250, taxable: 18855.93, gstAmount: 3394.07, costOfGoods: 19845, purchaseGstRate: 18 }]
   });
 
   assert.equal(summary.cost, 19845);
-  assert.equal(summary.profit, -989.07);
+  assert.equal(summary.profit, 2405);
+});
+
+test('discounted GST-inclusive POS sale compares final customer payment to recorded gross cost', () => {
+  const summary = getInvoiceProfitSummary({
+    grandTotal: 4600,
+    discount: 2890,
+    items: [{
+      qty: 1,
+      total: 7490,
+      taxable: 6347.46,
+      gstAmount: 1142.54,
+      buyPrice: 4290,
+      costOfGoods: 4290,
+      purchaseGstRate: 18,
+      buyPriceIncludesGst: true,
+      inputTaxCreditClaimed: false
+    }]
+  });
+
+  assert.equal(summary.grossRevenue, 4600);
+  assert.equal(summary.cost, 4290);
+  assert.equal(summary.profit, 310);
 });
 
 test('applies GST only to positive margin for an explicitly eligible second-hand sale', () => {
@@ -243,6 +265,6 @@ test('recalculates old return profit adjustments from the source invoice snapsho
     returnTransactions: [{ type: 'refund', status: 'completed', originalItemIndex: 0, quantity: 1, originalUnitProfit: 5432.21, originalUnitTaxableCost: 16817.8, restocked: true }]
   };
 
-  assert.equal(getReturnProfitBasis([invoice], { invoiceNo: invoice.invoiceNo, originalItemIndex: 0, quantity: 1 }).unitProfit, 2038.13);
-  assert.equal(sumReturnProfitAdjustments([invoice]), 2038.13);
+  assert.equal(getReturnProfitBasis([invoice], { invoiceNo: invoice.invoiceNo, originalItemIndex: 0, quantity: 1 }).unitProfit, 5432.2);
+  assert.equal(sumReturnProfitAdjustments([invoice]), 5432.2);
 });

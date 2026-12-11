@@ -3,6 +3,7 @@ import React, { useState, useMemo } from 'react';
 import { hasInvoiceStockChanges, reconcileCustomerAfterInvoiceEdit } from '../utils/invoiceEditAccounting';
 import { applySaleDiscount, getSalePriceBreakdown, getSecondHandMarginBreakdown } from '../utils/gstPricing';
 import { getInvoiceProfitSummary } from '../utils/profitAccounting';
+import { escapeHtml } from '../utils/htmlEscaping';
 import { getInvoiceSubtotalBeforeDiscount } from '../utils/invoiceTotals';
 import { formatSignedRupees } from '../utils/moneyFormatting';
 import { isImeiTrackedCategory } from '../utils/customTaxonomy';
@@ -161,7 +162,6 @@ export default function InvoicesHub({
   const totalBilled = filteredInvoices.reduce((sum, inv) => sum + (Number(inv.grandTotal) || 0), 0);
   const invoiceProfitSummaries = filteredInvoices.map(inv => getInvoiceProfitSummary(inv));
   const totalProfit = invoiceProfitSummaries.reduce((sum, summary) => sum + (summary.costCoverageComplete ? (summary.profit ?? 0) : 0), 0);
-  const totalTaxableRevenue = invoiceProfitSummaries.reduce((sum, summary) => sum + summary.revenue, 0);
   const billsMissingCost = invoiceProfitSummaries.filter(summary => !summary.costCoverageComplete).length;
   const totalPaid = filteredInvoices.reduce((sum, inv) => sum + (Number(inv.paidAmount) || 0), 0);
   const totalDueKhata = filteredInvoices.reduce((sum, inv) => sum + getInvoiceBalance(inv), 0);
@@ -343,9 +343,9 @@ export default function InvoicesHub({
       <tr>
         <td style="padding: 8px; border-bottom: 1px solid #e2e8f0; text-align: center;">${idx + 1}</td>
         <td style="padding: 8px; border-bottom: 1px solid #e2e8f0;">
-          <strong style="color: #0f172a;">${it.name}</strong>
-          ${getInvoiceItemIdentifiers(it).length > 0 ? `<div style="font-size: 11px; color: #64748b; font-family: monospace;">${isMobileStockCategory(it.category) ? 'IMEI' : 'Serial No.'}: ${getInvoiceItemIdentifiers(it).join(', ')}</div>` : ''}
-          ${it.warranty ? `<div style="font-size: 11px; color: #4338ca;">🛡️ Warranty: ${it.warranty}</div>` : ''}
+          <strong style="color: #0f172a;">${escapeHtml(it.name)}</strong>
+          ${getInvoiceItemIdentifiers(it).length > 0 ? `<div style="font-size: 11px; color: #64748b; font-family: monospace;">${isMobileStockCategory(it.category) ? 'IMEI' : 'Serial No.'}: ${escapeHtml(getInvoiceItemIdentifiers(it).join(', '))}</div>` : ''}
+          ${it.warranty ? `<div style="font-size: 11px; color: #4338ca; white-space: pre-wrap; overflow-wrap: anywhere;">🛡️ Warranty: ${escapeHtml(it.warranty)}</div>` : ''}
         </td>
         <td style="padding: 8px; border-bottom: 1px solid #e2e8f0; text-align: center;">${it.qty || 1}</td>
         <td style="padding: 8px; border-bottom: 1px solid #e2e8f0; text-align: right; font-family: monospace;">₹${Number(it.rate || it.total || 0).toLocaleString('en-IN')}</td>
@@ -358,7 +358,7 @@ export default function InvoicesHub({
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Invoice - ${inv.invoiceNo}</title>
+  <title>Invoice - ${escapeHtml(inv.invoiceNo)}</title>
   <style>
     * { box-sizing: border-box; }
     body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; padding: 24px; color: #0f172a; width: 100%; max-width: 820px; margin: 0 auto; background: #fff; }
@@ -396,30 +396,30 @@ export default function InvoicesHub({
   <div class="header">
     <div>
       <div class="alzino-wordmark" aria-label="ALZINO"><svg viewBox="0 0 32 32" aria-hidden="true"><path fill="#0F251E" d="M15.8 2.2 2.5 28.5h5.7l3.9-7.7h7.4l3.9 7.7h5.7L15.8 2.2Zm0 9 2.3 5.3h-4.6l2.3-5.3Z"/><path fill="#C99A20" d="M4.2 24.2C8.6 20.8 15.2 13.8 29.8 9.2 21.4 13.2 14.8 19.4 6.8 26.5c-1 .9-2-.3-2.6-2.3Z"/></svg><span>LZINO</span></div>
-      ${shopConfig?.name && shopConfig.name.trim().toUpperCase() !== 'ALZINO' ? `<h1 class="title">${shopConfig.name}</h1>` : ''}
-      <div class="meta">${shopConfig?.tagline || 'Smart Mobiles • Used Devices • Electronics • Repairing Lab'}</div>
-      <div class="meta">${shopConfig?.address || 'Old Bus Stand, Bodhan, Nizamabad, Telangana – 503185'}</div>
-      <div class="meta">Ph: ${shopConfig?.phone || '+91 91212 12292'} ${!inv.isNonGst && shopConfig?.gstin ? `| GSTIN: ${shopConfig.gstin}` : ''}</div>
+      ${shopConfig?.name && shopConfig.name.trim().toUpperCase() !== 'ALZINO' ? `<h1 class="title">${escapeHtml(shopConfig.name)}</h1>` : ''}
+      <div class="meta">${escapeHtml(shopConfig?.tagline || 'Smart Mobiles • Used Devices • Electronics • Repairing Lab')}</div>
+      <div class="meta">${escapeHtml(shopConfig?.address || 'Old Bus Stand, Bodhan, Nizamabad, Telangana – 503185')}</div>
+      <div class="meta">Ph: ${escapeHtml(shopConfig?.phone || '+91 91212 12292')} ${!inv.isNonGst && shopConfig?.gstin ? `| GSTIN: ${escapeHtml(shopConfig.gstin)}` : ''}</div>
     </div>
     <div style="text-align: right;">
-      <h2 style="margin: 0; font-size: 18px; color: #1e1b4b; font-weight: 800;">${inv.isNonGst ? 'Cash Memo' : (inv.invoiceType || 'Tax Invoice')}</h2>
-      <div class="badge">BILL #: ${inv.invoiceNo}</div>
-      <div class="meta"><strong>Date:</strong> ${inv.date}</div>
-      <div class="meta"><strong>Payment:</strong> ${inv.paymentMode}</div>
+      <h2 style="margin: 0; font-size: 18px; color: #1e1b4b; font-weight: 800;">${escapeHtml(inv.isNonGst ? 'Cash Memo' : (inv.invoiceType || 'Tax Invoice'))}</h2>
+      <div class="badge">BILL #: ${escapeHtml(inv.invoiceNo)}</div>
+      <div class="meta"><strong>Date:</strong> ${escapeHtml(inv.date)}</div>
+      <div class="meta"><strong>Payment:</strong> ${escapeHtml(inv.paymentMode)}</div>
     </div>
   </div>
 
   <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px 16px; margin-bottom: 20px; display: flex; justify-content: space-between;">
     <div>
       <div style="font-size: 11px; text-transform: uppercase; font-weight: 700; color: #64748b;">Customer Details</div>
-      <div style="font-size: 15px; font-weight: 700; color: #0f172a; margin-top: 2px;">${inv.customerName || 'Counter Customer'}</div>
-      <div style="font-size: 13px; color: #475569; font-family: monospace;">Ph: ${inv.customerPhone || 'N/A'}</div>
-      ${inv.customerAddress ? `<div style="font-size: 12px; color: #64748b;">${inv.customerAddress}</div>` : ''}
+      <div style="font-size: 15px; font-weight: 700; color: #0f172a; margin-top: 2px;">${escapeHtml(inv.customerName || 'Counter Customer')}</div>
+      <div style="font-size: 13px; color: #475569; font-family: monospace;">Ph: ${escapeHtml(inv.customerPhone || 'N/A')}</div>
+      ${inv.customerAddress ? `<div style="font-size: 12px; color: #64748b;">${escapeHtml(inv.customerAddress)}</div>` : ''}
     </div>
     ${inv.customerGstin ? `
     <div style="text-align: right;">
       <div style="font-size: 11px; text-transform: uppercase; font-weight: 700; color: #64748b;">GSTIN</div>
-      <div style="font-size: 13px; font-weight: 700; font-family: monospace;">${inv.customerGstin}</div>
+      <div style="font-size: 13px; font-weight: 700; font-family: monospace;">${escapeHtml(inv.customerGstin)}</div>
     </div>` : ''}
   </div>
 
@@ -478,11 +478,11 @@ export default function InvoicesHub({
 
   ${inv.warrantyNotes ? `
   <div style="margin-top: 32px; font-size: 12px; color: #475569; border-top: 1px solid #e2e8f0; padding-top: 12px;">
-    <strong>Warranty Terms:</strong> ${inv.warrantyNotes}
+    <strong>Warranty Terms:</strong> ${escapeHtml(inv.warrantyNotes)}
   </div>` : ''}
 
   <div style="margin-top: 24px; text-align: center; font-size: 11px; color: #94a3b8; border-top: 1px dashed #e2e8f0; padding-top: 12px;">
-    Thank you for your business! • Generated by ${shopConfig?.name || 'ALZINO'} ERP & POS
+    Thank you for your business! • Generated by ${escapeHtml(shopConfig?.name || 'ALZINO')} ERP & POS
   </div>
 </body>
 </html>`;
@@ -634,15 +634,15 @@ export default function InvoicesHub({
 
         <div className="stat-card" style={{ padding: '0.85rem 1rem' }}>
           <div style={{ fontSize: '0.72rem', color: 'var(--text-secondary)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
-            Gross Profit (before expenses)
+            Sale Less Purchase Cost
           </div>
-          <div style={{ fontSize: '1.45rem', fontWeight: 800, fontFamily: 'var(--font-heading)', color: 'var(--status-green)', marginTop: '0.2rem' }}>
-            ₹{totalProfit.toLocaleString()}
+          <div style={{ fontSize: '1.45rem', fontWeight: 800, fontFamily: 'var(--font-heading)', color: totalProfit >= 0 ? 'var(--status-green)' : 'var(--status-red)', marginTop: '0.2rem' }}>
+            {totalProfit >= 0 ? '+' : '−'}₹{Math.abs(totalProfit).toLocaleString()}
           </div>
           <div style={{ fontSize: '0.72rem', color: 'var(--text-secondary)', marginTop: '0.2rem' }}>
             {billsMissingCost > 0
               ? `Margin unavailable: cost missing on ${billsMissingCost} bill${billsMissingCost === 1 ? '' : 's'}`
-              : totalTaxableRevenue > 0 ? `${Math.round((totalProfit / totalTaxableRevenue) * 100)}% margin on sales before GST` : 'No taxable sales in this period'}
+              : totalBilled > 0 ? `${Math.round((totalProfit / totalBilled) * 100)}% margin on billed sales; GST shown separately` : 'No billed sales in this period'}
           </div>
         </div>
 

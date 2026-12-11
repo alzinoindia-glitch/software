@@ -236,12 +236,20 @@ export default function ReturnsManager({ invoices = [], setInvoices, inventory =
         units: unitRecords,
         selectedUnitIds: line.imeis || [],
         quantity: line.quantity,
-      fallbackUnitCost: line.product.buyPrice,
-      fallbackTaxableUnitCost: line.product.buyCostBase,
-      fallbackGstRate: line.product.purchaseGstRate ?? line.product.gstRate ?? 0,
+        fallbackUnitCost: line.product.buyPrice,
+        fallbackTaxableUnitCost: line.product.buyCostBase,
+        fallbackGstRate: line.product.purchaseGstRate ?? line.product.gstRate ?? 0,
+        fallbackInputTaxCreditClaimed: line.product.inputTaxCreditClaimed === true,
         supplierId: line.product.supplierId,
         supplierName: line.product.supplierName
       });
+      const replacementSale = getSalePriceBreakdown(
+        getReplacementNetUnitPrice(line),
+        1,
+        line.product.gstRate || 18,
+        line.product.sellPriceIncludesGst !== false,
+        true
+      );
       return {
         productId: line.product.id, productName: line.product.name, category: line.product.category,
         quantity: Number(line.quantity), imeis: line.imeis || [],
@@ -252,7 +260,7 @@ export default function ReturnsManager({ invoices = [], setInvoices, inventory =
         additionalDiscountShare: replacementSubtotal > 0 ? appliedAdditionalReplacementDiscount * (line.netUnitPrice * Number(line.quantity) / replacementSubtotal) : 0,
         unitPrice: getReplacementNetUnitPrice(line),
         unitTaxablePrice: getSalePriceBreakdown(getReplacementNetUnitPrice(line), 1, line.product.gstRate || 18, line.product.sellPriceIncludesGst !== false, true).taxable,
-        unitProfit: getSalePriceBreakdown(getReplacementNetUnitPrice(line), 1, line.product.gstRate || 18, line.product.sellPriceIncludesGst !== false, true).taxable - cost.averageTaxableUnitCost,
+        unitProfit: replacementSale.gross - cost.averageProfitCost,
         unitCost: cost.averageUnitCost,
         taxableUnitCost: cost.averageTaxableUnitCost,
         purchaseGstRate: Number(line.product.purchaseGstRate ?? line.product.gstRate ?? 0),
@@ -264,27 +272,10 @@ export default function ReturnsManager({ invoices = [], setInvoices, inventory =
       };
     }) : [];
     const replacementRecord = action === 'replacement' ? {
-        ...(resolvedReplacementLines[0] ? {
-          productId: resolvedReplacementLines[0].product.id,
-          productName: resolvedReplacementLines[0].product.name,
-          quantity: resolvedReplacementLines[0].quantity,
-          imeis: resolvedReplacementLines[0].imeis || [],
-          listPrice: resolvedReplacementLines[0].listPrice,
-          gstRate: Number(resolvedReplacementLines[0].product.gstRate || 18),
-          priceIncludesGst: resolvedReplacementLines[0].product.sellPriceIncludesGst !== false,
-          discountPerUnit: Math.min(resolvedReplacementLines[0].discountPerUnit, resolvedReplacementLines[0].listPrice),
-          additionalDiscountShare: replacementSubtotal > 0 ? appliedAdditionalReplacementDiscount * (resolvedReplacementLines[0].netUnitPrice * Number(resolvedReplacementLines[0].quantity) / replacementSubtotal) : 0,
-          unitPrice: getReplacementNetUnitPrice(resolvedReplacementLines[0]),
-          unitTaxablePrice: getSalePriceBreakdown(getReplacementNetUnitPrice(resolvedReplacementLines[0]), 1, resolvedReplacementLines[0].product.gstRate || 18, resolvedReplacementLines[0].product.sellPriceIncludesGst !== false, true).taxable,
-          unitProfit: getSalePriceBreakdown(getReplacementNetUnitPrice(resolvedReplacementLines[0]), 1, resolvedReplacementLines[0].product.gstRate || 18, resolvedReplacementLines[0].product.sellPriceIncludesGst !== false, true).taxable - Number(resolvedReplacementLines[0].product.buyCostBase ?? getPurchaseCostBreakdown(resolvedReplacementLines[0].product.buyPrice || 0, resolvedReplacementLines[0].product.purchaseGstRate ?? resolvedReplacementLines[0].product.gstRate ?? 0, resolvedReplacementLines[0].product.buyPriceIncludesGst !== false).taxable),
-          unitCost: Number(resolvedReplacementLines[0].product.buyPrice || 0),
-          taxableUnitCost: Number(resolvedReplacementLines[0].product.buyCostBase ?? getPurchaseCostBreakdown(resolvedReplacementLines[0].product.buyPrice || 0, resolvedReplacementLines[0].product.purchaseGstRate ?? resolvedReplacementLines[0].product.gstRate ?? 0, resolvedReplacementLines[0].product.buyPriceIncludesGst !== false).taxable),
-          purchaseGstRate: Number(resolvedReplacementLines[0].product.purchaseGstRate ?? resolvedReplacementLines[0].product.gstRate ?? 0),
-          buyPriceIncludesGst: resolvedReplacementLines[0].product.buyPriceIncludesGst !== false,
-        } : {}),
-        quantity: resolvedReplacementLines.reduce((sum, line) => sum + Number(line.quantity), 0),
-        valueDifference: replacementDelta,
-      } : null;
+      ...(replacementRecords[0] || {}),
+      quantity: resolvedReplacementLines.reduce((sum, line) => sum + Number(line.quantity), 0),
+      valueDifference: replacementDelta,
+    } : null;
     const transactions = selectedReturnLines.map((returnLine, linePosition) => {
       const lineAllowance = returnValue > 0 ? returnAllowance * returnLine.returnValue / returnValue : 0;
       const lineOutstandingShare = returnValue > 0 ? returnOutstandingShare * returnLine.returnValue / returnValue : 0;
@@ -319,6 +310,7 @@ export default function ReturnsManager({ invoices = [], setInvoices, inventory =
         originalIsNonGst: Boolean(invoice?.isNonGst),
         originalUnitTaxablePaid,
         retainedTaxableAmount,
+        retainedGrossAmount: Math.max(0, returnLine.returnValue - lineAllowance),
         quantity: returnLine.quantity,
         originalUnitPaid: returnLine.unitPaid, returnValue: returnLine.returnValue, returnAllowance: lineAllowance, allowanceReduction: Math.max(0, returnLine.returnValue - lineAllowance),
         invoicePaidAtReturn: invoicePaid, invoiceOutstandingAtReturn: invoiceOutstanding,

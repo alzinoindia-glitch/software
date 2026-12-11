@@ -784,14 +784,15 @@ export default function PosBilling({
   // Total line profit (for admin mode)
   const totalProfit = discountedSaleLines.reduce((sum, line) => {
     const cost = getCartCostBreakdown(line.item);
-    return sum + line.totals.taxable - cost.profitCostTotal;
+    return sum + line.totals.gross - cost.profitCostTotal;
   }, 0);
+  const totalProfitCostBasis = discountedSaleLines.reduce((sum, line) =>
+    sum + getCartCostBreakdown(line.item).profitCostTotal, 0);
   const totalCostCoverage = discountedSaleLines.every(({ item }) =>
     Number(item.buyPrice || 0) > 0 || Number(item.buyCostBase || 0) > 0 || (item.allTrackedUnits || []).some(unit =>
       Number(unit.purchaseCost || unit.purchaseCostEntered || unit.unitRecord?.purchaseCost || unit.unitRecord?.purchaseCostEntered || 0) > 0
     )
   );
-  const profitMarginPercent = totalTaxable > 0 ? (totalProfit / totalTaxable) * 100 : 0;
 
   // EMI auto-calculated loan amount
   const emiLoanAmount = Math.max(0, grandTotal - (Number(emiDownPayment) || 0));
@@ -1039,7 +1040,7 @@ export default function PosBilling({
         taxable: tax.taxable,
         gstAmount: tax.gst,
         total: tax.gross,
-        profit: tax.taxable - cost.profitCostTotal,
+        profit: tax.gross - cost.profitCostTotal,
         warranty: item.warrantyIncluded ? (item.warranty || '').trim() : '',
         termsAndConditions: normalizeProductTerms(item.termsAndConditions),
         supplierAllocations: cost.supplierAllocations,
@@ -1980,15 +1981,17 @@ export default function PosBilling({
                 </span>
               </div>
               {role === 'admin' && cart.length > 0 && (
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', marginTop: '0.45rem', padding: '0.4rem 0.65rem', borderRadius: '7px', background: 'var(--status-green-bg)', color: 'var(--status-green)', fontSize: '0.76rem' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', marginTop: '0.45rem', padding: '0.4rem 0.65rem', borderRadius: '7px', background: totalProfit < 0 ? 'var(--status-red-bg)' : 'var(--status-green-bg)', color: totalProfit < 0 ? 'var(--status-red)' : 'var(--status-green)', fontSize: '0.76rem' }}>
                   <div>
-                    <strong>Estimated gross profit</strong>
+                    <strong>{totalProfit < 0 ? 'Estimated loss' : 'Estimated profit'}</strong>
                     <span style={{ display: 'block', fontSize: '0.68rem', color: 'var(--text-secondary)' }}>
-                      {totalCostCoverage ? `${profitMarginPercent.toFixed(1)}% of sales before GST` : 'Some item purchase costs are missing'}
+                      {totalCostCoverage
+                        ? `₹${grandTotal.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} final sale − ₹${totalProfitCostBasis.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} recorded purchase cost; discount applied once. GST is shown separately.`
+                        : 'Some item purchase costs are missing; profit is incomplete.'}
                     </span>
                   </div>
-                  <strong style={{ fontFamily: 'var(--font-mono)', whiteSpace: 'nowrap' }}>
-                    {totalCostCoverage ? `${totalProfit < 0 ? '-' : ''}₹${Math.abs(totalProfit).toLocaleString('en-IN', { maximumFractionDigits: 2 })}` : 'Incomplete'}
+                  <strong style={{ fontFamily: 'var(--font-mono)', whiteSpace: 'nowrap', color: totalProfit < 0 ? 'var(--status-red)' : 'var(--status-green)' }}>
+                    {totalCostCoverage ? `${totalProfit < 0 ? '−' : '+'}₹${Math.abs(totalProfit).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : 'Incomplete'}
                   </strong>
                 </div>
               )}

@@ -3,7 +3,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { renderBarcodeSvg, renderCodeSvg, getUpiQrUrl } from '../utils/barcode';
 import { buildProductScanUrl, normalizeProductTerms } from '../utils/productTerms';
-import { getInvoicePrintZoom } from '../utils/printLayout';
+import { getInvoicePrintLayout } from '../utils/printLayout';
 import { getInvoiceSubtotalBeforeDiscount } from '../utils/invoiceTotals';
 import { isImeiTrackedCategory } from '../utils/customTaxonomy';
 import AlzinoLogo from './AlzinoLogo';
@@ -52,11 +52,15 @@ export default function PrintTemplates({
     if (activeFormat === 'a4') {
       const sheet = printContainerRef.current?.querySelector('.invoice-a4-sheet');
       if (sheet) {
-        // Keep long bills inside one A4 page with room for printer-safe edges.
+        // Keep short bills on one page, but let long invoices flow across
+        // pages instead of shrinking their item and warranty text until it
+        // becomes unreadable or clipping rows at the bottom of the sheet.
         const printableHeight = (280 / 25.4) * 96;
         const contentHeight = Math.max(sheet.scrollHeight, sheet.getBoundingClientRect().height);
-        const zoom = getInvoicePrintZoom(contentHeight, printableHeight);
-        sheet.style.setProperty('--invoice-print-zoom', String(zoom));
+        const { multipage, zoom } = getInvoicePrintLayout(contentHeight, printableHeight);
+        document.body.classList.toggle('print-invoice-a4-multipage-mode', multipage);
+        if (multipage) sheet.style.removeProperty('--invoice-print-zoom');
+        else sheet.style.setProperty('--invoice-print-zoom', String(zoom));
       }
     }
   }, [activeFormat]);
@@ -67,6 +71,7 @@ export default function PrintTemplates({
       if (sheet) sheet.style.removeProperty('--invoice-print-zoom');
       document.body.classList.remove('print-document-mode');
       document.body.classList.remove('print-invoice-a4-mode');
+      document.body.classList.remove('print-invoice-a4-multipage-mode');
     };
     // Also isolate the invoice when printing from the browser menu or Ctrl+P.
     // Otherwise the hidden admin screen still occupies layout and Chrome can

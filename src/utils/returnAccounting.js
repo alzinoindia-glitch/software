@@ -37,7 +37,7 @@ export const getReturnProfitBasis = (invoices = [], entry = {}) => {
     return {
       unitProfit: line.profit !== null && line.profit !== undefined ? line.profit / quantity : Number(entry.originalUnitProfit || 0),
       unitCost: line.cost !== null && line.cost !== undefined ? line.cost / quantity : Number(entry.originalUnitTaxableCost ?? entry.originalUnitCost ?? 0),
-      unitRevenue: line.revenue / quantity,
+      unitRevenue: (line.profitRevenue ?? line.revenue) / quantity,
       unitTaxableValue: Number.isFinite(savedTaxableValue) ? savedTaxableValue / quantity : line.revenue / quantity
     };
   }
@@ -47,9 +47,24 @@ export const getReturnProfitBasis = (invoices = [], entry = {}) => {
   return {
     unitProfit: Number(entry.originalUnitProfit || 0),
     unitCost: Number(entry.originalUnitTaxableCost ?? entry.originalUnitCost ?? 0),
-    unitRevenue: fallbackRevenue,
+    unitRevenue: Math.max(0, Number(entry.originalUnitPaid) || 0),
     unitTaxableValue: Number(entry.originalUnitTaxablePaid ?? fallbackRevenue)
   };
+};
+
+export const getRetainedProfitRevenue = (invoices = [], entry = {}) => {
+  const invoice = invoices.find(row => String(row.invoiceNo) === String(entry.invoiceNo));
+  const index = Number(entry.originalItemIndex);
+  const line = Number.isInteger(index) ? getInvoiceProfitSummary(invoice).lines[index] : null;
+  const retainedGross = Number(entry.retainedGrossAmount ?? (
+    entry.returnValue !== undefined && entry.returnAllowance !== undefined
+      ? Math.max(0, Number(entry.returnValue || 0) - Number(entry.returnAllowance || 0))
+      : entry.retainedTaxableAmount || 0
+  ));
+  if (line && line.gross > 0 && line.profitRevenue !== undefined) {
+    return retainedGross * line.profitRevenue / line.gross;
+  }
+  return retainedGross;
 };
 
 export const sumReturnProfitAdjustments = (invoices = [], predicate = () => true) =>
@@ -58,7 +73,7 @@ export const sumReturnProfitAdjustments = (invoices = [], predicate = () => true
     const { unitProfit, unitCost } = getReturnProfitBasis(invoices, entry);
     const profit = unitProfit * qty;
     const cost = unitCost * qty;
-    return sum + profit + (entry.restocked ? 0 : cost) - Number(entry.retainedTaxableAmount || 0);
+    return sum + profit + (entry.restocked ? 0 : cost) - getRetainedProfitRevenue(invoices, entry);
   }, 0);
 
 export const sumReplacementRevenueAdjustments = (invoices = [], predicate = () => true) =>
@@ -97,7 +112,7 @@ export const sumReplacementProfitAdjustments = (invoices = [], predicate = () =>
       const replacements = entry.replacements || (entry.replacement ? [entry.replacement] : []);
       const replacementProfit = replacements.reduce((rowSum, row) => rowSum + Number(row.unitProfit || 0) * Number(row.quantity || 0), 0);
       const { unitProfit } = getReturnProfitBasis(invoices, entry);
-      return sum + replacementProfit - unitProfit * Number(entry.quantity || 0) + Number(entry.retainedTaxableAmount || 0);
+      return sum + replacementProfit - unitProfit * Number(entry.quantity || 0) + getRetainedProfitRevenue(invoices, entry);
     }, 0);
 
 export const sumReplacementSettlement = (invoices = [], predicate = () => true, methodPredicate = () => true) =>
