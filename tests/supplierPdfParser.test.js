@@ -154,7 +154,25 @@ test('maps OCR canvas word bounds into PDF text-item coordinates', () => {
   ], { height: 1000 }, 2);
   assert.equal(item.str, 'Camera');
   assert.equal(item.transform[4], 40);
-  assert.equal(item.transform[5], 340);
+  assert.equal(item.transform[5], 347.5);
+  assert.equal(item.isOcrWord, true);
+});
+
+test('joins OCR words with uneven boxes and recognizes quantity before PCS unit text', () => {
+  const words = [
+    { text: 'Mixer', bbox: { x0: 40, y0: 275, x1: 90, y1: 320 } },
+    { text: 'Grinder', bbox: { x0: 100, y0: 280, x1: 170, y1: 310 } },
+    { text: '2', bbox: { x0: 300, y0: 285, x1: 310, y1: 315 } },
+    { text: 'PCS', bbox: { x0: 320, y0: 280, x1: 350, y1: 310 } },
+    { text: '100', bbox: { x0: 400, y0: 275, x1: 430, y1: 320 } },
+    { text: '200', bbox: { x0: 500, y0: 280, x1: 530, y1: 310 } }
+  ];
+  const ocrPage = supplierPdfOcrWordsToItems(words, { height: 1000 }, 2);
+  const lines = parseSupplierOcrRows([ocrPage]);
+  assert.equal(lines.length, 1);
+  assert.equal(lines[0].name, 'Mixer Grinder');
+  assert.equal(lines[0].quantity, 2);
+  assert.equal(lines[0].unitCost, 100);
 });
 
 test('recovers product rows from OCR when an invoice table header is unreadable', () => {

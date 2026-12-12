@@ -11,12 +11,14 @@ const isNumberCell = value => /^\s*(?:₹\s*)?[\d,]+(?:\.\d+)?\s*(?:(?:pcs?|unit
 const groupByBaseline = items => {
   const groups = [];
   [...items].filter(item => textOf(item)).sort((a, b) => yOf(b) - yOf(a)).forEach(item => {
-    let group = groups.find(row => Math.abs(row.y - yOf(item)) <= 2.5);
+    const tolerance = item.isOcrWord ? 4.5 : 2.5;
+    let group = groups.find(row => Math.abs(row.y - yOf(item)) <= (row.isOcrWord || item.isOcrWord ? 4.5 : tolerance));
     if (!group) {
-      group = { y: yOf(item), items: [] };
+      group = { y: yOf(item), items: [], isOcrWord: Boolean(item.isOcrWord) };
       groups.push(group);
     }
     group.items.push(item);
+    group.isOcrWord ||= Boolean(item.isOcrWord);
   });
   return groups.map(group => ({ ...group, items: group.items.sort((a, b) => xOf(a) - xOf(b)) }))
     .sort((a, b) => b.y - a.y);
@@ -230,7 +232,11 @@ export function parseSupplierOcrRows(pages) {
 
       // Invoice item rows usually contain a small integer quantity followed by
       // one or more monetary values. HSN-like 6–10 digit tokens are not qtys.
-      const lastDescriptionX = Math.max(...words.map(item => xOf(item)));
+      // Quantity units commonly follow the number ("2 PCS", "1 NO'S").
+      // They are text, but must not push the description boundary past Qty.
+      const quantityUnitWord = /^(?:pc|pcs|piece|pieces|no|nos|unit|units|set|sets|pair|pairs|box|boxes|pkt|pack|packs|mtr|meter|meters|kg|gm|gms|ltr|litre|litres)$/i;
+      const descriptionWords = words.filter(item => !quantityUnitWord.test(textOf(item).replace(/[.'’]/g, '')));
+      const lastDescriptionX = Math.max(...descriptionWords.map(item => xOf(item)));
       const quantityToken = numbers.find(token => token.x > lastDescriptionX && Number.isInteger(token.value) && token.value >= 1 && token.value <= 999 && String(Math.trunc(token.value)).length <= 3);
       const moneyTokens = numbers.filter(token => token !== quantityToken && token.value >= 10 && token.value < 100000000 && (!Number.isInteger(token.value) || String(Math.trunc(token.value)).length < 6));
       if (!quantityToken || !moneyTokens.length) continue;
@@ -271,9 +277,11 @@ export function supplierPdfOcrWordsToItems(words, viewport, scale = 1) {
     if (!Number.isFinite(x) || !Number.isFinite(yTop)) return null;
     return {
       str: String(word.text).trim(),
-      // Tesseract uses rendered canvas coordinates (top-left origin). The PDF
-      // table parser groups text by PDF baselines (bottom-left origin).
-      transform: [0, 0, 0, 0, x / scale, (Number(viewport.height) - yTop) / scale]
+      // Center OCR word boxes on the text row. Box bottoms vary between words
+      // with ascenders/descenders, so using y1 directly can split one row into
+      // several baselines and prevent quantity/price cells from being joined.
+      transform: [0, 0, 0, 0, x / scale, (Number(viewport.height) - ((Number(word.bbox.y0) + yTop) / 2)) / scale],
+      isOcrWord: true
     };
   }).filter(Boolean);
 }
