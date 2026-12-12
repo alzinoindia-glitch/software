@@ -1433,13 +1433,7 @@ export default function ExpenseSupplier({
                 <small style={{ display: 'block', marginTop: 7, color: 'var(--text-secondary)' }}>*Sales and bill stock are shown only when saved records identify the invoice. “Not traced” means the source records don’t identify it reliably.</small>
                 {selectedSupplierBillDetail.attachment && <button type="button" className="btn-outline" onClick={() => handleOpenSupplierBill(selectedSupplierBillDetail.attachment)} style={{ marginTop: 8 }}><FileCheck size={14} /> View source bill</button>}
               </section>}
-              {selectedSupplierUnbilledPurchases.length > 0 && <div style={{ marginTop: 10, padding: 10, border: '1px solid var(--border-color)', borderRadius: 10 }}>
-                <strong style={{ fontSize: '0.82rem' }}>Older stock purchases without an invoice ({selectedSupplierUnbilledPurchases.length})</strong>
-                <div style={{ overflowX: 'auto', marginTop: 6 }}><table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.78rem', minWidth: 460 }}>
-                  <thead><tr style={{ textAlign: 'left', color: 'var(--text-secondary)', borderBottom: '1px solid var(--border-color)' }}><th style={{ padding: 7 }}>Date</th><th style={{ padding: 7 }}>Invoice ref</th><th style={{ padding: 7 }}>Product</th><th style={{ padding: 7 }}>Qty</th><th style={{ padding: 7 }}>Recorded unit cost</th></tr></thead>
-                  <tbody>{[...selectedSupplierUnbilledPurchases].sort((a, b) => String(b.date || '').localeCompare(String(a.date || ''))).map((purchase, index) => <tr key={`${purchase.supplierId}-${purchase.productName}-${purchase.date}-${index}`} style={{ borderBottom: '1px solid var(--border-color)' }}><td style={{ padding: 7 }}>{purchase.date || '—'}</td><td style={{ padding: 7 }}>{purchase.invoiceNumber || '—'}</td><td style={{ padding: 7 }}>{purchase.productName}</td><td style={{ padding: 7 }}>{purchase.quantity || '—'}</td><td style={{ padding: 7 }}>{purchase.unitCost == null ? '—' : `₹${Number(purchase.unitCost).toLocaleString('en-IN')}`}</td></tr>)}</tbody>
-                </table></div>
-              </div>}
+
             </section>}
 
             {supplierProfileTab === 'payments' && <section role="tabpanel" style={{ marginTop: 16 }}>
