@@ -304,6 +304,61 @@ input, select, textarea {
   color: #FFFFFF;
 }
 
+.supplier-profile-tabs {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 3px;
+  width: min(100%, 480px);
+  padding: 4px;
+  overflow: hidden;
+  border: 1px solid var(--border-color);
+  border-radius: 999px;
+  background: var(--surface-secondary, var(--surface-primary));
+}
+.supplier-profile-tab-highlight {
+  position: absolute;
+  z-index: 0;
+  top: 4px;
+  bottom: 4px;
+  left: 4px;
+  width: calc((100% - 8px - 6px) / 3);
+  border-radius: 999px;
+  background: var(--accent-primary);
+  box-shadow: 0 2px 7px rgba(0, 0, 0, 0.13);
+  transition: transform 220ms ease;
+  pointer-events: none;
+}
+.supplier-profile-tab-highlight-stock { transform: translateX(calc(100% + 3px)); }
+.supplier-profile-tab-highlight-payments { transform: translateX(calc(200% + 6px)); }
+.supplier-profile-tab {
+  position: relative;
+  z-index: 1;
+  min-width: 0;
+  padding: 0.62rem 0.7rem;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 0.88rem;
+  font-weight: 650;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color 160ms ease;
+}
+.supplier-profile-tab.active { color: #fff; }
+.supplier-profile-tab span {
+  display: inline-flex;
+  min-width: 1.35em;
+  justify-content: center;
+  margin-left: 0.2rem;
+  opacity: 0.82;
+}
+@media (prefers-reduced-motion: reduce) {
+  .supplier-profile-tab-highlight { transition: none; }
+}
+
 /* Grid Data Table with Crisp Visible Lines & Borders */
 .data-table {
   width: 100%;
