@@ -31,6 +31,8 @@ import { getAgingDays, applyOffer, removeOffer, recommendedOfferPct } from '../u
 import { sumRefunds, sumReturnProfitAdjustments, sumReplacementRevenueAdjustments, sumReplacementProfitAdjustments, sumReplacementSettlement } from '../utils/returnAccounting';
 import { getInvoiceProfitSummary } from '../utils/profitAccounting';
 import { formatSignedRupees } from '../utils/moneyFormatting';
+import { getCollectedPaymentTotals, normalizeReportDate } from '../utils/paymentAccounting';
+import { getInventoryStockPurchaseValue } from '../utils/supplierAccounting';
 
 export default function ExecutiveDashboard({
   invoices = [],
@@ -81,21 +83,28 @@ export default function ExecutiveDashboard({
 
   // 1. AAJ KI SALE (Today's Total ₹ and Bills count)
   const todayInvoices = useMemo(() => {
-    return invoices.filter(inv => inv.date === todayStr);
+    return invoices.filter(inv => normalizeReportDate(inv.date) === todayStr);
   }, [invoices, todayStr]);
 
   const todayBillsCount = todayInvoices.length;
-  const todayReturnDate = (entry) => String(entry.date || '').slice(0, 10) === todayStr;
+  const todayReturnDate = (entry) => normalizeReportDate(entry.date) === todayStr;
+  const todayReceipts = getCollectedPaymentTotals(invoices, date => date === todayStr);
   const todayRefundTotal = sumRefunds(invoices, todayReturnDate);
   const todayReplacementDelta = sumReplacementRevenueAdjustments(invoices, todayReturnDate);
   const todayCashRefunds = sumRefunds(invoices, todayReturnDate, (method) => method === 'Cash');
   const todayUpiRefunds = sumRefunds(invoices, todayReturnDate, (method) => method.includes('UPI'));
-  const todayOtherRefunds = sumRefunds(invoices, todayReturnDate, (method) => method !== 'Cash' && !method.includes('UPI') && method !== 'Khata credit');
+  const todayOtherRefunds = sumRefunds(invoices, todayReturnDate, method =>
+    !['Cash', 'Khata credit', 'Khata due', 'Khata (pay later)'].includes(method) && !String(method).includes('UPI'));
   const todayCashExchangeSettlement = sumReplacementSettlement(invoices, todayReturnDate, (method) => method === 'Cash');
   const todayUpiExchangeSettlement = sumReplacementSettlement(invoices, todayReturnDate, (method) => method.includes('UPI'));
-  const todayOtherExchangeSettlement = sumReplacementSettlement(invoices, todayReturnDate, (method) => !['Cash', 'Khata due', 'Khata credit'].includes(method) && !method.includes('UPI'));
+  const todayOtherExchangeSettlement = sumReplacementSettlement(invoices, todayReturnDate, method =>
+    !['Cash', 'Khata due', 'Khata credit', 'Khata (pay later)'].includes(method) && !String(method).includes('UPI'));
   const todayTotalSale = todayInvoices.reduce((sum, inv) => sum + (Number(inv.grandTotal) || 0), 0) - todayRefundTotal + todayReplacementDelta;
-  const todayPaidReceived = todayInvoices.reduce((sum, inv) => sum + (Number(inv.paidAmount) || 0), 0) - todayCashRefunds - todayUpiRefunds - todayOtherRefunds + todayCashExchangeSettlement + todayUpiExchangeSettlement + todayOtherExchangeSettlement;
+  const todayPaidReceived = todayReceipts.total - todayCashRefunds - todayUpiRefunds - todayOtherRefunds + todayCashExchangeSettlement + todayUpiExchangeSettlement + todayOtherExchangeSettlement;
+  const todayKhataDue = todayInvoices.reduce((sum, invoice) => {
+    const fallbackDue = invoice.emiDetails ? 0 : Math.max(0, (Number(invoice.grandTotal) || 0) - (Number(invoice.paidAmount) || 0));
+    return sum + Math.max(0, Number(invoice.balanceDue ?? invoice.khataDue ?? fallbackDue) || 0);
+  }, 0);
 
   // Margin uses final billed sale less recorded purchase cost. GST is reported separately.
   const todayProfitSummaries = todayInvoices.map(getInvoiceProfitSummary);
@@ -107,21 +116,13 @@ export default function ExecutiveDashboard({
     : null;
 
   // 3. CASH / UPI ALAG COLLECTION
-  const todayCashCollection = todayInvoices
-    .filter(inv => inv.paymentMode === 'Cash')
-    .reduce((sum, inv) => sum + (Number(inv.paidAmount) || 0), 0) - todayCashRefunds + todayCashExchangeSettlement;
-
-  const todayUpiCollection = todayInvoices
-    .filter(inv => inv.paymentMode === 'UPI' || inv.paymentMode === 'UPI / QR' || inv.paymentMode?.includes('UPI'))
-    .reduce((sum, inv) => sum + (Number(inv.paidAmount) || 0), 0) - todayUpiRefunds + todayUpiExchangeSettlement;
-
-  const todayOtherCollection = todayInvoices
-    .filter(inv => inv.paymentMode !== 'Cash' && !inv.paymentMode?.includes('UPI'))
-    .reduce((sum, inv) => sum + (Number(inv.paidAmount) || 0), 0) - todayOtherRefunds + todayOtherExchangeSettlement;
+  const todayCashCollection = todayReceipts.cash - todayCashRefunds + todayCashExchangeSettlement;
+  const todayUpiCollection = todayReceipts.upi - todayUpiRefunds + todayUpiExchangeSettlement;
+  const todayOtherCollection = todayReceipts.card + todayReceipts.other - todayOtherRefunds + todayOtherExchangeSettlement;
 
   // 4. STOCK VALUE AT PURCHASE RATE
   const totalStockUnits = inventory.reduce((sum, i) => sum + (Number(i.stock) || 0), 0);
-  const totalStockPurchaseValue = inventory.reduce((sum, i) => sum + ((Number(i.buyPrice) || 0) * (Number(i.stock) || 0)), 0);
+  const totalStockPurchaseValue = inventory.reduce((sum, item) => sum + getInventoryStockPurchaseValue(item), 0);
   const totalStockRetailValue = inventory.reduce((sum, i) => sum + ((Number(i.sellPrice) || 0) * (Number(i.stock) || 0)), 0);
   const potentialInventoryMargin = totalStockRetailValue - totalStockPurchaseValue;
 
@@ -250,12 +251,12 @@ export default function ExecutiveDashboard({
 
   // 9. EXPENSES (Aaj aur Is Mahine ka Kharcha)
   const todayExpenses = useMemo(() => {
-    return expenses.filter(exp => exp.date === todayStr);
+    return expenses.filter(exp => normalizeReportDate(exp.date) === todayStr);
   }, [expenses, todayStr]);
   const todayExpensesTotal = todayExpenses.reduce((sum, exp) => sum + (Number(exp.amount) || 0), 0);
 
   const monthExpenses = useMemo(() => {
-    return expenses.filter(exp => exp.date && exp.date.startsWith(currentMonthStr));
+    return expenses.filter(exp => normalizeReportDate(exp.date).startsWith(currentMonthStr));
   }, [expenses, currentMonthStr]);
   const monthExpensesTotal = monthExpenses.reduce((sum, exp) => sum + (Number(exp.amount) || 0), 0);
 
@@ -386,8 +387,8 @@ export default function ExecutiveDashboard({
           </div>
           <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', marginTop: '0.35rem', display: 'flex', justifyContent: 'space-between' }}>
             <span>Received: <strong style={{ color: 'var(--status-green)' }}>₹{todayPaidReceived.toLocaleString()}</strong></span>
-            {todayTotalSale - todayPaidReceived > 0 && (
-              <span style={{ color: 'var(--status-red)' }}>Khata: ₹{(todayTotalSale - todayPaidReceived).toLocaleString()}</span>
+            {todayKhataDue > 0 && (
+              <span style={{ color: 'var(--status-red)' }}>Khata: ₹{todayKhataDue.toLocaleString()}</span>
             )}
           </div>
         </div>

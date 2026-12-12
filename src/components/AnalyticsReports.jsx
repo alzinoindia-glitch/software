@@ -1,6 +1,7 @@
 import { getLocalDateString } from '../utils/dateUtils';
 import { getInvoiceProfitSummary } from '../utils/profitAccounting';
 import { formatSignedRupees } from '../utils/moneyFormatting';
+import { getCollectedPaymentTotals, getInvoicePaymentEntries, normalizeReportDate } from '../utils/paymentAccounting';
 import { getInvoiceTaxableAmount, getItemTaxableAmount, splitGstr1Invoices } from '../utils/gstr1Accounting';
 import React, { useState, useMemo } from 'react';
 import { getInvoiceReturns, getInvoiceTransactions, getReturnProfitBasis, getRetainedProfitRevenue, isDateInReportRange, sumRefunds, sumReturnProfitAdjustments, sumReplacementRevenueAdjustments, sumReplacementProfitAdjustments, sumReplacementSettlement, sumPendingRefundLiabilities, sumReturnTaxableRevenueAdjustments, sumReplacementTaxableRevenueAdjustments } from '../utils/returnAccounting';
@@ -37,6 +38,7 @@ import {
 export default function AnalyticsReports({ 
   invoices = [], 
   expenses = [], 
+  suppliers = [],
   inventory = [], 
   customers = [], 
   usedPurchases = [],
@@ -73,8 +75,8 @@ export default function AnalyticsReports({
   // 1. Filtered Invoices by Date
   const filteredInvoices = useMemo(() => {
     return invoices.filter(inv => {
-      if (dateFilter === 'today') return inv.date === todayStr;
-      if (dateFilter === 'month') return inv.date && inv.date.startsWith(currentMonthStr);
+      if (dateFilter === 'today') return normalizeReportDate(inv.date) === todayStr;
+      if (dateFilter === 'month') return normalizeReportDate(inv.date).startsWith(currentMonthStr);
       return true;
     });
   }, [invoices, dateFilter, todayStr, currentMonthStr]);
@@ -95,16 +97,13 @@ export default function AnalyticsReports({
   const selectedCashSettlement = sumReplacementSettlement(invoices, inSelectedRange, (method) => method === 'Cash');
   const selectedUpiSettlement = sumReplacementSettlement(invoices, inSelectedRange, (method) => method.includes('UPI'));
   const selectedCardSettlement = sumReplacementSettlement(invoices, inSelectedRange, (method) => method.includes('Card'));
-  const selectedPosSettlement = sumReplacementSettlement(invoices, inSelectedRange, (method, _direction, entry) => method !== 'Khata credit' && method !== 'Khata due' && !entry.isRefurbishedResale && !entry.isRepairInvoice && entry.originalCategory !== 'Used Mobiles' && entry.originalCategory !== 'Repair Services');
-  const selectedRefurbSettlement = sumReplacementSettlement(invoices, inSelectedRange, (method, _direction, entry) => method !== 'Khata credit' && method !== 'Khata due' && (entry.isRefurbishedResale || entry.originalCategory === 'Used Mobiles'));
-  const selectedRepairSettlement = sumReplacementSettlement(invoices, inSelectedRange, (method, _direction, entry) => method !== 'Khata credit' && method !== 'Khata due' && (entry.isRepairInvoice || entry.repairJobRef || entry.originalCategory === 'Repair Services'));
   const selectedKhataSettlement = sumReplacementSettlement(invoices, inSelectedRange, (method) => method === 'Khata due' || method === 'Khata credit');
 
   // 2. Filtered Expenses by Date
   const filteredExpenses = useMemo(() => {
     return expenses.filter(exp => {
-      if (dateFilter === 'today') return exp.date === todayStr;
-      if (dateFilter === 'month') return exp.date && exp.date.startsWith(currentMonthStr);
+      if (dateFilter === 'today') return normalizeReportDate(exp.date) === todayStr;
+      if (dateFilter === 'month') return normalizeReportDate(exp.date).startsWith(currentMonthStr);
       return true;
     });
   }, [expenses, dateFilter, todayStr, currentMonthStr]);
@@ -112,8 +111,8 @@ export default function AnalyticsReports({
   // 3. Filtered Inward Purchases (Outflow for buying used phones)
   const filteredUsedPurchases = useMemo(() => {
     return usedPurchases.filter(p => {
-      if (dateFilter === 'today') return p.date === todayStr;
-      if (dateFilter === 'month') return p.date && p.date.startsWith(currentMonthStr);
+      if (dateFilter === 'today') return normalizeReportDate(p.date) === todayStr;
+      if (dateFilter === 'month') return normalizeReportDate(p.date).startsWith(currentMonthStr);
       return true;
     });
   }, [usedPurchases, dateFilter, todayStr, currentMonthStr]);
@@ -121,42 +120,72 @@ export default function AnalyticsReports({
   // =========================================================================
   // CASH INFLOW TRACKING
   // =========================================================================
-  // Inflow from POS product sales
-  const posInflow = filteredInvoices
-    .filter(i => !i.isRefurbishedResale && !i.isRepairInvoice)
-    .reduce((s, i) => s + (Number(i.paidAmount) || 0), 0) - selectedReturnEntries
-      .filter((entry) => !['Khata credit', 'Khata (pay later)'].includes(entry.refundMethod) && !entry.isRefurbishedResale && !entry.isRepairInvoice && entry.originalCategory !== 'Used Mobiles' && entry.originalCategory !== 'Repair Services')
-      .reduce((sum, entry) => sum + Number(entry.refundAmount || 0), 0) + selectedPosSettlement;
+  const accountingClass = entry => {
+    if (entry?.isRepairInvoice || entry?.repairJobRef || entry?.originalCategory === 'Repair Services'
+      || (entry?.items || []).some(item => item.category === 'Repair Services')) return 'repair';
+    if (entry?.isRefurbishedResale || entry?.originalCategory === 'Used Mobiles'
+      || (entry?.items || []).some(item => item.category === 'Used Mobiles')) return 'refurb';
+    return 'pos';
+  };
+  const billedRepairJobIds = new Set(invoices.filter(invoice => invoice.isRepairInvoice)
+    .flatMap(invoice => [invoice.repairJobRef, invoice.repairJobId].filter(Boolean).map(String)));
+  const unbilledRepairReceipts = repairJobs.filter(job =>
+    !billedRepairJobIds.has(String(job.recordId || '')) && !billedRepairJobIds.has(String(job.jobId || ''))
+      && Number(job.advancePaid) > 0
+  ).map(job => ({
+    date: job.date,
+    grandTotal: Number(job.advancePaid) || 0,
+    paidAmount: Number(job.advancePaid) || 0,
+    paymentMode: job.advancePaymentMode || 'Other',
+    payments: Array.isArray(job.payments) ? job.payments : [],
+    isRepairInvoice: true,
+    repairJobRef: job.recordId || job.jobId,
+    items: [{ category: 'Repair Services' }]
+  }));
+  const receiptSourceInvoices = [...invoices, ...unbilledRepairReceipts];
+  const reportReceipts = receiptSourceInvoices.flatMap(invoice => getInvoicePaymentEntries(invoice)
+    .filter(entry => inSelectedRange(entry.date))
+    .map(entry => ({ ...entry, invoice })));
+  const receiptByClass = { pos: 0, refurb: 0, repair: 0 };
+  reportReceipts.forEach(entry => { receiptByClass[accountingClass(entry.invoice)] += entry.amount; });
 
-  // Inflow from Refurbished Mobiles sales
-  const refurbInflow = filteredInvoices
-    .filter(i => i.isRefurbishedResale || (i.items && i.items.some(it => it.category === 'Used Mobiles')))
-    .reduce((s, i) => s + (Number(i.paidAmount) || 0), 0) - selectedReturnEntries
-      .filter((entry) => !['Khata credit', 'Khata (pay later)'].includes(entry.refundMethod) && (entry.isRefurbishedResale || entry.originalCategory === 'Used Mobiles'))
-      .reduce((sum, entry) => sum + Number(entry.refundAmount || 0), 0) + selectedRefurbSettlement;
+  const refundByClass = { pos: 0, refurb: 0, repair: 0 };
+  selectedReturnEntries.forEach(entry => {
+    if (['Khata credit', 'Khata (pay later)', 'Khata due'].includes(entry.refundMethod)) return;
+    const originalInvoice = invoices.find(invoice => String(invoice.invoiceNo) === String(entry.invoiceNo));
+    refundByClass[accountingClass({ ...originalInvoice, ...entry })] += Number(entry.refundAmount || 0);
+  });
 
-  // Inflow from Mobile Repairs & Servicing
-  const repairInflow = filteredInvoices
-    .filter(i => i.isRepairInvoice || i.repairJobRef || (i.items && i.items.some(it => it.category === 'Repair Services')))
-    .reduce((s, i) => s + (Number(i.paidAmount) || 0), 0) - selectedReturnEntries
-      .filter((entry) => !['Khata credit', 'Khata (pay later)'].includes(entry.refundMethod) && (entry.isRepairInvoice || entry.repairJobRef || entry.originalCategory === 'Repair Services'))
-      .reduce((sum, entry) => sum + Number(entry.refundAmount || 0), 0) + selectedRepairSettlement;
+  const replacementByClass = { pos: 0, refurb: 0, repair: 0 };
+  selectedTransactionEntries.filter(entry => entry.type === 'replacement').forEach(entry => {
+    const settlement = entry.settlement || {};
+    if (['Khata credit', 'Khata due', 'Khata (pay later)'].includes(settlement.method)) return;
+    if (settlement.direction === 'refund' && Number(entry.refundPendingAmount) > 0) return;
+    const signedAmount = settlement.direction === 'collect' ? Number(settlement.amount || 0)
+      : settlement.direction === 'refund' ? -Number(settlement.amount || 0) : 0;
+    replacementByClass[accountingClass(entry)] += signedAmount;
+  });
 
-  // Repair intake advance payments collected
-  const repairAdvancesCollected = repairJobs
-    .filter(j => {
-      if (dateFilter === 'today') return j.date === todayStr;
-      if (dateFilter === 'month') return j.date && j.date.startsWith(currentMonthStr);
-      return true;
-    })
-    .reduce((s, j) => s + (Number(j.advancePaid) || 0), 0);
+  const posInflow = receiptByClass.pos - refundByClass.pos + replacementByClass.pos;
+  const refurbInflow = receiptByClass.refurb - refundByClass.refurb + replacementByClass.refurb;
+  const repairInflow = receiptByClass.repair - refundByClass.repair + replacementByClass.repair;
+  const reportReceiptTotals = getCollectedPaymentTotals(receiptSourceInvoices, inSelectedRange);
+  const selectedOtherRefunds = selectedReturnEntries
+    .filter(entry => !['Khata credit', 'Khata (pay later)', 'Khata due'].includes(entry.refundMethod)
+      && !String(entry.refundMethod || '').includes('Cash')
+      && !String(entry.refundMethod || '').includes('UPI')
+      && !String(entry.refundMethod || '').includes('Card'))
+    .reduce((sum, entry) => sum + Number(entry.refundAmount || 0), 0);
+  const selectedOtherSettlement = sumReplacementSettlement(invoices, inSelectedRange, method =>
+    !['Cash', 'Khata due', 'Khata credit', 'Khata (pay later)', 'Card'].includes(method) && !String(method).includes('UPI'));
 
   const totalCashInflow = posInflow + refurbInflow + repairInflow;
 
-  // Breakdown by payment instrument
-  const cashInflow = filteredInvoices.filter(i => i.paymentMode === 'Cash').reduce((s, i) => s + (Number(i.paidAmount) || 0), 0) - selectedCashRefunds + selectedCashSettlement;
-  const upiInflow = filteredInvoices.filter(i => i.paymentMode?.includes('UPI')).reduce((s, i) => s + (Number(i.paidAmount) || 0), 0) - selectedUpiRefunds + selectedUpiSettlement;
-  const cardInflow = filteredInvoices.filter(i => i.paymentMode === 'Card' || i.paymentMode?.includes('Card')).reduce((s, i) => s + (Number(i.paidAmount) || 0), 0) - selectedCardRefunds + selectedCardSettlement;
+  // Receipt totals follow the payment date and actual tender, including split bills.
+  const cashInflow = reportReceiptTotals.cash - selectedCashRefunds + selectedCashSettlement;
+  const upiInflow = reportReceiptTotals.upi - selectedUpiRefunds + selectedUpiSettlement;
+  const cardInflow = reportReceiptTotals.card - selectedCardRefunds + selectedCardSettlement;
+  const otherInflow = reportReceiptTotals.other - selectedOtherRefunds + selectedOtherSettlement;
   const totalKhataGiven = filteredInvoices.reduce((s, i) => s + (Number(i.khataDue) || 0), 0) - selectedReturnEntries.filter((entry) => entry.refundMethod === 'Khata credit').reduce((sum, entry) => sum + Number(entry.refundAmount || 0), 0) + selectedKhataSettlement;
 
   // =========================================================================
@@ -168,7 +197,13 @@ export default function AnalyticsReports({
   // Cash paid out to customers for buying second-hand devices
   const usedPhoneBuyPayouts = filteredUsedPurchases.reduce((sum, p) => sum + (Number(p.buyPrice) || 0), 0);
 
-  const totalCashOutflow = totalExpensesAmt + usedPhoneBuyPayouts;
+  // Record only dated supplier settlements as cash outflow. Purchase bills
+  // with no payment record remain payable and are not assumed to be paid.
+  const supplierPaymentsOutflow = suppliers.reduce((sum, supplier) => sum + (supplier.payments || [])
+    .filter(payment => inSelectedRange(payment.date))
+    .reduce((paymentSum, payment) => paymentSum + (Number(payment.amount) || 0), 0), 0);
+
+  const totalCashOutflow = totalExpensesAmt + usedPhoneBuyPayouts + supplierPaymentsOutflow;
 
   // Net Cash Register Balance (Inflow - Outflow)
   const netCashFlow = totalCashInflow - totalCashOutflow;
@@ -195,17 +230,17 @@ export default function AnalyticsReports({
       const invoiceSummary = getInvoiceProfitSummary(inv);
       (inv.items || []).forEach((item, itemIndex) => {
         const key = item.name?.trim() || 'Unknown Product';
-        const qty = Number(item.qty) || 1;
+        const qty = Math.max(0, Number(item.qty) || 0);
+        if (!qty) return;
         const sellTotal = Number(item.total) || (Number(item.rate) * qty) || 0;
-        const unitSell = qty > 0 ? sellTotal / qty : Number(item.rate) || 0;
         const lineSummary = invoiceSummary.lines[itemIndex];
-        
+        const realizedGross = lineSummary?.gross ?? sellTotal;
         // Find matching inventory item for MRP and Buy Price reference if not stored on item
-        const invMatch = inventory.find(invIt => invIt.id === item.id || invIt.name?.toLowerCase() === item.name?.toLowerCase());
+        const invMatch = inventory.find(invIt => String(invIt.id) === String(item.id) || invIt.name?.toLowerCase() === item.name?.toLowerCase());
         const unitBuy = lineSummary?.cost !== null && lineSummary?.cost !== undefined
           ? lineSummary.cost / Math.max(1, qty)
           : 0;
-        const unitMrp = invMatch?.mrp || item.mrp || Math.round(unitSell * 1.12);
+        const unitMrp = Number(invMatch?.mrp ?? item.mrp) || 0;
         const category = item.category || invMatch?.category || (inv.isRepairInvoice ? 'Repair Services' : 'Mobile Accessories');
         const profit = lineSummary?.profit ?? null;
 
@@ -231,7 +266,7 @@ export default function AnalyticsReports({
         map[key].totalMrp += (unitMrp * qty);
         map[key].totalBuyCost += (unitBuy * qty);
         map[key].totalRevenue += lineSummary?.revenue ?? 0;
-        map[key].totalGrossRevenue += sellTotal;
+        map[key].totalGrossRevenue += realizedGross;
         if (lineSummary?.cost === null || lineSummary?.cost === undefined) map[key].profitCoverageComplete = false;
         else map[key].totalProfit += profit;
       });
@@ -246,9 +281,11 @@ export default function AnalyticsReports({
       const retainedTaxable = Number(entry.retainedTaxableAmount || 0);
       const profitAdjustment = originalUnitProfit * qty + (entry.restocked ? 0 : unitBuy * qty) - retainedProfitRevenue;
       const invMatch = inventory.find((invIt) => String(invIt.id) === String(entry.originalProductId) || invIt.name?.toLowerCase() === key.toLowerCase());
+      const originalMrp = Number(invMatch?.mrp ?? map[key]?.unitMrp) || 0;
       const category = entry.originalCategory || invMatch?.category || 'Mobile Accessories';
-      if (!map[key]) map[key] = { name: key, category, brand: invMatch?.brand || 'ALZINO', unitsSold: 0, unitMrp: invMatch?.mrp || 0, totalMrp: 0, unitBuy, totalBuyCost: 0, totalRevenue: 0, totalGrossRevenue: 0, totalProfit: 0, profitCoverageComplete: true, avgSellPrice: 0 };
+      if (!map[key]) map[key] = { name: key, category, brand: invMatch?.brand || 'ALZINO', unitsSold: 0, unitMrp: originalMrp, totalMrp: 0, unitBuy, totalBuyCost: 0, totalRevenue: 0, totalGrossRevenue: 0, totalProfit: 0, profitCoverageComplete: true, avgSellPrice: 0 };
       map[key].unitsSold -= qty;
+      map[key].totalMrp = Math.max(0, map[key].totalMrp - originalMrp * qty);
       map[key].totalRevenue -= originalUnitRevenue * qty;
       map[key].totalRevenue += retainedTaxable;
       map[key].totalGrossRevenue -= Number(entry.originalUnitPaid ?? returnedAmount / Math.max(1, qty)) * qty;
@@ -263,6 +300,7 @@ export default function AnalyticsReports({
       const { unitProfit: originalUnitProfit, unitCost: originalUnitCost, unitRevenue: originalUnitRevenue } = getReturnProfitBasis(invoices, entry);
       const original = map[originalName] || (map[originalName] = { name: originalName, category: entry.originalCategory || originalMatch?.category || 'Mobile Accessories', brand: originalMatch?.brand || 'ALZINO', unitsSold: 0, unitMrp: originalMatch?.mrp || 0, totalMrp: 0, unitBuy: originalUnitCost, totalBuyCost: 0, totalRevenue: 0, totalGrossRevenue: 0, totalProfit: 0, profitCoverageComplete: true, avgSellPrice: 0 });
       original.unitsSold -= qty;
+      original.totalMrp = Math.max(0, original.totalMrp - (Number(originalMatch?.mrp ?? original.unitMrp) || 0) * qty);
       original.totalRevenue -= originalUnitRevenue * qty;
       original.totalRevenue += Number(entry.retainedTaxableAmount || 0);
       original.totalGrossRevenue -= Number(entry.originalUnitPaid || 0) * qty;
@@ -274,11 +312,13 @@ export default function AnalyticsReports({
         const replacementName = replacementLine.productName?.trim() || 'Replacement Product';
         const replacementMatch = inventory.find((invIt) => String(invIt.id) === String(replacementLine.productId) || invIt.name?.toLowerCase() === replacementName.toLowerCase());
         const replacement = map[replacementName] || (map[replacementName] = { name: replacementName, category: replacementLine.category || replacementMatch?.category || 'Mobile Accessories', brand: replacementMatch?.brand || 'ALZINO', unitsSold: 0, unitMrp: replacementMatch?.mrp || 0, totalMrp: 0, unitBuy: Number(replacementLine.taxableUnitCost ?? replacementLine.unitCost ?? 0), totalBuyCost: 0, totalRevenue: 0, totalGrossRevenue: 0, totalProfit: 0, profitCoverageComplete: true, avgSellPrice: 0 });
-        replacement.unitsSold += Number(replacementLine.quantity || 0);
-        replacement.totalRevenue += Number(replacementLine.unitTaxablePrice ?? replacementLine.unitPrice ?? 0) * Number(replacementLine.quantity || 0);
-        replacement.totalGrossRevenue += Number(replacementLine.unitPrice || 0) * Number(replacementLine.quantity || 0);
-        replacement.totalProfit += Number(replacementLine.unitProfit || 0) * Number(replacementLine.quantity || 0);
-        replacement.totalBuyCost += Number(replacementLine.taxableUnitCost ?? replacementLine.unitCost ?? 0) * Number(replacementLine.quantity || 0);
+        const replacementQty = Math.max(0, Number(replacementLine.quantity) || 0);
+        replacement.unitsSold += replacementQty;
+        replacement.totalMrp += (Number(replacementMatch?.mrp ?? replacementLine.mrp) || 0) * replacementQty;
+        replacement.totalRevenue += Number(replacementLine.unitTaxablePrice ?? replacementLine.unitPrice ?? 0) * replacementQty;
+        replacement.totalGrossRevenue += Number(replacementLine.unitPrice || 0) * replacementQty;
+        replacement.totalProfit += Number(replacementLine.unitProfit || 0) * replacementQty;
+        replacement.totalBuyCost += Number(replacementLine.taxableUnitCost ?? replacementLine.unitCost ?? 0) * replacementQty;
       });
     });
 
@@ -316,9 +356,10 @@ export default function AnalyticsReports({
     });
   }, [productAnalytics]);
 
-  // Total Catalog MRP of Sold items vs Realized Selling Price
-  const totalMrpValue = productAnalytics.reduce((s, p) => s + p.totalMrp, 0);
-  const totalCustomerSavings = Math.max(0, totalMrpValue - totalGrossRevenue);
+  // Compare sales only to recorded MRP; never invent an MRP for missing catalog data.
+  const totalMrpValue = productAnalytics.reduce((sum, product) => sum + (product.unitMrp > 0 ? product.totalMrp : 0), 0);
+  const totalCustomerSavings = productAnalytics.reduce((sum, product) => product.unitMrp > 0
+    ? sum + Math.max(0, product.totalMrp - product.totalGrossRevenue) : sum, 0);
   const avgDiscountGivenPct = totalMrpValue > 0 ? Math.round((totalCustomerSavings / totalMrpValue) * 100) : 0;
 
   // Filter individual product table by selected category & search
@@ -338,28 +379,17 @@ export default function AnalyticsReports({
   // =========================================================================
   // DAY-END CASH DRAWER (Z-REPORT) CALCULATIONS
   // =========================================================================
-  const todayInvoices = useMemo(() => invoices.filter(inv => inv.date === todayStr), [invoices, todayStr]);
-  const todayReportReturn = (entry) => String(entry.date || '').slice(0, 10) === todayStr;
+  const todayReportReturn = (entry) => normalizeReportDate(entry.date) === todayStr;
   const todayCashRefundTotal = sumRefunds(invoices, todayReportReturn, (method) => method === 'Cash');
-  const todayCashSales = useMemo(() => {
-    return todayInvoices
-      .filter(inv => inv.paymentMode === 'Cash' || inv.paymentMode?.includes('Cash'))
-      .reduce((sum, inv) => sum + (Number(inv.paidAmount) || 0), 0) - todayCashRefundTotal;
-  }, [todayInvoices, todayCashRefundTotal]);
+  const todayReceiptTotals = getCollectedPaymentTotals(receiptSourceInvoices, date => date === todayStr);
+  const todayCashSales = todayReceiptTotals.cash - todayCashRefundTotal
+    + sumReplacementSettlement(invoices, todayReportReturn, method => method === 'Cash');
+  const todayUpiSales = todayReceiptTotals.upi - sumRefunds(invoices, todayReportReturn, method => String(method).includes('UPI'))
+    + sumReplacementSettlement(invoices, todayReportReturn, method => String(method).includes('UPI'));
+  const todayCardSales = todayReceiptTotals.card - sumRefunds(invoices, todayReportReturn, method => String(method).includes('Card'))
+    + sumReplacementSettlement(invoices, todayReportReturn, method => String(method).includes('Card'));
 
-  const todayUpiSales = useMemo(() => {
-    return todayInvoices
-      .filter(inv => inv.paymentMode?.includes('UPI'))
-      .reduce((sum, inv) => sum + (Number(inv.paidAmount) || 0), 0) - sumRefunds(invoices, todayReportReturn, (method) => String(method).includes('UPI'));
-  }, [todayInvoices, todayReportReturn, invoices]);
-
-  const todayCardSales = useMemo(() => {
-    return todayInvoices
-      .filter(inv => inv.paymentMode === 'Card' || inv.paymentMode?.includes('Card'))
-      .reduce((sum, inv) => sum + (Number(inv.paidAmount) || 0), 0) - sumRefunds(invoices, todayReportReturn, (method) => String(method).includes('Card'));
-  }, [todayInvoices, todayReportReturn, invoices]);
-
-  const todayExpensesList = useMemo(() => expenses.filter(e => e.date === todayStr), [expenses, todayStr]);
+  const todayExpensesList = useMemo(() => expenses.filter(e => normalizeReportDate(e.date) === todayStr), [expenses, todayStr]);
   const todayCashExpenses = useMemo(() => {
     return todayExpensesList
       .filter(e => e.paidBy === 'Cash')
@@ -368,11 +398,15 @@ export default function AnalyticsReports({
 
   const todayUsedPhonePayouts = useMemo(() => {
     return usedPurchases
-      .filter(p => p.date === todayStr && p.paymentMode === 'Cash')
+      .filter(p => normalizeReportDate(p.date) === todayStr && String(p.paymentMode || '').includes('Cash'))
       .reduce((sum, p) => sum + (Number(p.buyPrice) || 0), 0);
   }, [usedPurchases, todayStr]);
 
-  const expectedCashInDrawer = Math.max(0, openingCash + todayCashSales - todayCashExpenses - todayUsedPhonePayouts);
+  const todaySupplierCashPayments = suppliers.reduce((sum, supplier) => sum + (supplier.payments || [])
+    .filter(payment => normalizeReportDate(payment.date) === todayStr && String(payment.mode || '').includes('Cash'))
+    .reduce((paymentSum, payment) => paymentSum + (Number(payment.amount) || 0), 0), 0);
+
+  const expectedCashInDrawer = Math.max(0, openingCash + todayCashSales - todayCashExpenses - todayUsedPhonePayouts - todaySupplierCashPayments);
 
   const totalCountedCash = (
     (Number(denominations[500]) || 0) * 500 +
@@ -436,7 +470,7 @@ export default function AnalyticsReports({
             totalTax: 0
           };
         }
-        const itQty = Number(it.qty) || 1;
+        const itQty = Math.max(0, Number(it.qty) || 0);
         const itTaxable = getItemTaxableAmount(it);
         const itRate = it.gstRate !== undefined && it.gstRate !== null && it.gstRate !== ''
           ? Math.max(0, Number(it.gstRate) || 0)
@@ -634,7 +668,7 @@ export default function AnalyticsReports({
             </div>
 
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderTop: '1px dashed var(--border-color)', paddingTop: '0.35rem', marginTop: '0.2rem' }}>
-              <span style={{ color: 'var(--text-muted)', fontSize: '0.74rem' }}>Cash ₹{cashInflow.toLocaleString()} | UPI ₹{upiInflow.toLocaleString()} | Card ₹{cardInflow.toLocaleString()}</span>
+              <span style={{ color: 'var(--text-muted)', fontSize: '0.74rem' }}>Cash ₹{cashInflow.toLocaleString()} | UPI ₹{upiInflow.toLocaleString()} | Card ₹{cardInflow.toLocaleString()} | Other ₹{otherInflow.toLocaleString()}</span>
               {totalKhataGiven > 0 && <span style={{ color: 'var(--status-red)', fontSize: '0.74rem', fontWeight: 600 }}>Due: ₹{totalKhataGiven.toLocaleString()}</span>}
             </div>
           </div>
@@ -664,6 +698,11 @@ export default function AnalyticsReports({
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               <span style={{ color: 'var(--text-secondary)' }}>• Used Phone Buyouts:</span>
               <strong style={{ fontFamily: 'var(--font-mono)', color: 'var(--status-red)' }}>₹{usedPhoneBuyPayouts.toLocaleString()}</strong>
+            </div>
+
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <span style={{ color: 'var(--text-secondary)' }}>• Supplier Payments:</span>
+              <strong style={{ fontFamily: 'var(--font-mono)', color: 'var(--status-red)' }}>₹{supplierPaymentsOutflow.toLocaleString()}</strong>
             </div>
 
             {selectedPendingRefundLiability > 0 && <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -696,7 +735,7 @@ export default function AnalyticsReports({
         {/* Total Catalog MRP */}
         <div className="stat-card" style={{ padding: '0.85rem 1rem' }}>
           <div style={{ fontSize: '0.72rem', color: 'var(--text-secondary)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
-            Printed MRP Value
+            Known MRP Value
           </div>
           <div style={{ fontSize: '1.45rem', fontWeight: 800, fontFamily: 'var(--font-heading)', color: 'var(--text-primary)', marginTop: '0.2rem' }}>
             ₹{totalMrpValue.toLocaleString()}
@@ -706,7 +745,7 @@ export default function AnalyticsReports({
         {/* Realized Selling Price */}
         <div className="stat-card" style={{ padding: '0.85rem 1rem' }}>
           <div style={{ fontSize: '0.72rem', color: 'var(--text-secondary)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
-            Selling Revenue
+            Selling Revenue (before GST)
           </div>
           <div style={{ fontSize: '1.45rem', fontWeight: 800, fontFamily: 'var(--font-heading)', color: 'var(--accent-primary)', marginTop: '0.2rem' }}>
             ₹{totalRevenue.toLocaleString()}
@@ -831,6 +870,7 @@ export default function AnalyticsReports({
               todayCardSales,
               todayCashExpenses,
               todayUsedPhonePayouts,
+              todaySupplierCashPayments,
               expectedCashInDrawer,
               denominations,
               totalCountedCash,
@@ -872,7 +912,7 @@ export default function AnalyticsReports({
             </div>
 
             <div style={{ display: 'flex', justifyContent: 'space-between', padding: '0.5rem 0.65rem', background: 'rgba(31, 110, 72, 0.08)', borderRadius: 'var(--radius-sm)', color: 'var(--status-green)' }}>
-              <span>(+) Today's Cash Collected (POS Sales):</span>
+              <span>(+) Today's Cash Receipts:</span>
               <strong style={{ fontFamily: 'var(--font-mono)' }}>+₹{todayCashSales.toLocaleString()}</strong>
             </div>
 
@@ -884,6 +924,11 @@ export default function AnalyticsReports({
             <div style={{ display: 'flex', justifyContent: 'space-between', padding: '0.5rem 0.65rem', background: 'rgba(211, 63, 60, 0.08)', borderRadius: 'var(--radius-sm)', color: 'var(--color-danger, #D33F3C)' }}>
               <span>(-) Cash Paid for Buying Second-hand Mobiles:</span>
               <strong style={{ fontFamily: 'var(--font-mono)' }}>-₹{todayUsedPhonePayouts.toLocaleString()}</strong>
+            </div>
+
+            <div style={{ display: 'flex', justifyContent: 'space-between', padding: '0.5rem 0.65rem', background: 'rgba(211, 63, 60, 0.08)', borderRadius: 'var(--radius-sm)', color: 'var(--color-danger, #D33F3C)' }}>
+              <span>(-) Cash Paid to Suppliers:</span>
+              <strong style={{ fontFamily: 'var(--font-mono)' }}>-₹{todaySupplierCashPayments.toLocaleString()}</strong>
             </div>
 
             <div style={{ borderTop: '2px solid var(--border-color)', paddingTop: '0.65rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>

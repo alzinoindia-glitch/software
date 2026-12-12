@@ -108,6 +108,36 @@ export const getCompleteSupplierAllocationCost = item => {
   return null;
 };
 
+/** Value on-hand units at their recorded batch cost, then use product cost only
+ * for any stock that has no surviving unit-level purchase record. */
+export const getInventoryStockPurchaseValue = item => {
+  const quantity = Math.max(0, Number(item?.stock) || 0);
+  if (!quantity) return 0;
+  const gstRate = Math.max(0, Number(item?.purchaseGstRate ?? item?.gstRate) || 0);
+  let fallbackCost = hasAmount(item?.buyPrice)
+    ? (item?.buyPriceIncludesGst === false
+      ? getPurchaseCostBreakdown(item.buyPrice, gstRate, false).gross
+      : Math.max(0, Number(item.buyPrice) || 0))
+    : hasAmount(item?.buyCostBase)
+      ? getPurchaseCostBreakdown(item.buyCostBase, gstRate, false).gross
+      : hasAmount(item?.profitCostPerUnit) ? Math.max(0, Number(item.profitCostPerUnit) || 0) : 0;
+
+  const units = Array.isArray(item?.units) ? item.units.slice(0, quantity) : [];
+  const unitCost = unit => {
+    const unitRate = Math.max(0, Number(unit?.purchaseGstRate ?? gstRate) || 0);
+    if (hasAmount(unit?.purchaseCostEntered)) {
+      return getPurchaseCostBreakdown(unit.purchaseCostEntered, unitRate, unit.purchaseCostIncludesGst !== false).gross;
+    }
+    if (hasAmount(unit?.purchaseCost)) return Math.max(0, Number(unit.purchaseCost) || 0);
+    if (hasAmount(unit?.taxablePurchaseCost)) return getPurchaseCostBreakdown(unit.taxablePurchaseCost, unitRate, false).gross;
+    return fallbackCost;
+  };
+  const trackedValue = units.reduce((sum, unit) => sum + unitCost(unit), 0);
+  fallbackCost = Math.max(0, Number(fallbackCost) || 0);
+  const untrackedQuantity = Math.max(0, quantity - units.length);
+  return Math.round((trackedValue + untrackedQuantity * fallbackCost + Number.EPSILON) * 100) / 100;
+};
+
 const grossSavedCost = (item, quantity) => {
   if (hasAmount(item?.costOfGoods)) return Math.max(0, Number(item.costOfGoods) || 0);
   const rate = Math.max(0, Number(item?.purchaseGstRate) || 0);

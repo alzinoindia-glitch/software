@@ -1,7 +1,20 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { getInvoiceItemProfitCost, getNetSupplierAllocations, getSupplierUnitCostBreakdown } from '../src/utils/supplierAccounting.js';
+import { getInventoryStockPurchaseValue, getInvoiceItemProfitCost, getNetSupplierAllocations, getSupplierUnitCostBreakdown } from '../src/utils/supplierAccounting.js';
 import { applySupplierPayment } from '../src/utils/supplierPayments.js';
+
+test('on-hand stock valuation uses remaining supplier unit costs before the latest product cost', () => {
+  assert.equal(getInventoryStockPurchaseValue({
+    stock: 3,
+    buyPrice: 500,
+    units: [
+      { purchaseCost: 4290 },
+      { purchaseCostEntered: 100, purchaseCostIncludesGst: false, purchaseGstRate: 18 }
+    ]
+  }), 4908);
+  assert.equal(getInventoryStockPurchaseValue({ stock: 3, buyPrice: 3390, units: [{ purchaseCost: 4290 }] }), 11070);
+  assert.equal(getInventoryStockPurchaseValue({ stock: 0, buyPrice: 100 }), 0);
+});
 
 test('uses the selected units actual costs and preserves supplier bill attribution', () => {
   const result = getSupplierUnitCostBreakdown({
