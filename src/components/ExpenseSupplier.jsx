@@ -1077,6 +1077,7 @@ export default function ExpenseSupplier({
           || (purchase.invoiceNumber && selectedSupplierRecordedInvoiceNumbers.has(normalizeSupplierInvoiceNumber(purchase.invoiceNumber)))));
       const units = (product.units || []).filter(unit => String(unit.supplierId || '') === String(selectedSupplier.id));
       row.productName ||= product.name || 'Stock product';
+      const sourceIds = [...new Set([...purchases.map(purchase => purchase.supplierId), product.supplierId].filter(Boolean).map(String))];
       const availableSupplierUnits = units.filter(unit => !['sold', 'returned', 'removed'].includes(String(unit.status || '').toLowerCase()));
       const hasUnitBatches = (product.units || []).length > 0;
       const hasVerifiedReceipt = String(product.supplierId || '') === String(selectedSupplier.id)
