@@ -447,7 +447,6 @@ export default function ExpenseSupplier({
           // closed and ask the admin to enter/review it instead.
           parsed = { ...parsed, lines: tableLines };
         }
-        }
         if (parsed.supplier) {
           const detectedSupplier = parsed.supplier;
           const detectedGstin = String(detectedSupplier.gstin || '').replace(/\s/g, '').toUpperCase();
