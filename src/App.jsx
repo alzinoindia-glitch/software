@@ -25,6 +25,7 @@ import { applyCustomTaxonomy, applyCustomTechnicians, getCustomTaxonomy, getCust
 import { mergeCloudPayloads } from './utils/mergeCloudPayloads';
 import { recoverSupplierProfilesFromInventory } from './utils/supplierIdentity';
 import { getCloudSyncMessage } from './utils/cloudSyncMessages';
+import { loadCloudRecoveryDrafts, persistCloudRecoveryDraftWithFallback } from './utils/cloudRecovery';
 import { saveToSsdIndexedDb } from './utils/syncAndStorageEngine';
 import { 
   pullAllFromCloud, 
@@ -216,6 +217,13 @@ export default function App() {
     }
   });
   const localRecoveryTimer = useRef(null);
+  useEffect(() => {
+    let active = true;
+    loadCloudRecoveryDrafts().then(drafts => {
+      if (active && drafts.length) setCloudRecoveryDrafts(current => [...new Map([...current, ...drafts].map(draft => [draft.storageKey, draft])).values()]);
+    });
+    return () => { active = false; };
+  }, []);
   const [productPolicyCleanupReady, setProductPolicyCleanupReady] = useState(false);
   const [cashierTargetPath, setCashierTargetPath] = useState(() => window.location.pathname);
   const [activeTab, setActiveTab] = useState(() => initialRoute.tab !== 'storefront' ? initialRoute.tab : 'dashboard');
@@ -545,24 +553,24 @@ export default function App() {
       CUSTOM_TAXONOMY: applyCustomTaxonomy,
       CUSTOM_TECHNICIANS: applyCustomTechnicians
     };
-    const handleCloudConflict = (event) => {
+    const handleCloudConflict = async (event) => {
       const { key, localPayload, cloudPayload, conflictKey } = event.detail || {};
       if (!key || !setters[key]) return;
       const domain = key.replace(/_/g, '-').toLowerCase();
       const savedAt = new Date().toISOString();
       const recoveryKey = `ALZINO_ERP_SYNC_RECOVERY_${domain}_${Date.now()}`;
       const recoveryDraft = { key, payload: localPayload, savedAt, storageKey: recoveryKey };
-      let recoverySaved = false;
-      try {
-        localStorage.setItem(recoveryKey, JSON.stringify(recoveryDraft));
-        recoverySaved = true;
-      } catch {}
-      if (recoverySaved) setCloudRecoveryDrafts(current => [...current, recoveryDraft]);
+      const savedRecoveryDraft = await persistCloudRecoveryDraftWithFallback(recoveryDraft);
+      if (!savedRecoveryDraft) {
+        window.dispatchEvent(new CustomEvent('alzino-cloud-sync-status', { detail: { key, status: 'paused', message: `Automatic cloud reconciliation is paused because this device could not save a recovery copy of ${key}. Your local data is still kept.` } }));
+        return;
+      }
+      setCloudRecoveryDrafts(current => current.some(draft => draft.storageKey === savedRecoveryDraft.storageKey) ? current : [...current, savedRecoveryDraft]);
       const merged = mergeCloudPayloads(cloudPayload, localPayload);
       resolveCloudConflict(key);
       setters[key](merged);
       pushCollectionToCloud(key, merged);
-      if (recoverySaved && conflictKey) try { localStorage.removeItem(conflictKey); } catch {}
+      if (conflictKey) try { localStorage.removeItem(conflictKey); } catch {}
     };
     const handleRecoveryCopySaved = event => {
       const recoveryDraft = event.detail;
@@ -917,15 +925,9 @@ export default function App() {
               }}
             >
               <span>
-                <strong>{!isOnline ? 'Offline mode.' : Object.values(cloudSyncStatus).some(item => ['error', 'paused'].includes(item.status)) ? 'Cloud sync needs attention.' : 'Syncing changes…'}</strong>{' '}
-                {!isOnline ? 'Your saved changes will sync when this device reconnects.' : Object.values(cloudSyncStatus).map(item => item.message).filter(Boolean).slice(-1)[0] || 'Your latest changes are saved on this device.'}
+                <strong>{!isOnline ? 'Offline mode.' : 'Cloud sync active.'}</strong>{' '}
+                {!isOnline ? 'Your changes are saved on this device and will sync when connection returns.' : 'Your changes are saved on this device; cloud sync retries automatically.'}
               </span>
-              <button type="button" className="btn-secondary" disabled={!isOnline} onClick={() => {
-                if (cloudSyncStatus.CLOUD || cloudSyncStatus.REALTIME) window.dispatchEvent(new Event('alzino-cloud-hydration-retry'));
-                else retryPendingCloudWrites();
-              }}>
-                {isOnline ? 'Sync now' : 'Waiting for connection'}
-              </button>
             </section>
           )}
 

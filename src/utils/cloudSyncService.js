@@ -5,7 +5,7 @@ import { clearAllProductImages, syncAllProductImagesToCloud, getPublishedProduct
 import { getProductSellingPrice } from './storefrontProductRules';
 import { sanitizePublicSpecifications } from './productSpecifications';
 import { resolveCloudSnapshot } from './cloudSyncSnapshot';
-import { prepareCloudOverwrite } from './cloudRecovery';
+import { prepareCloudOverwriteWithFallback } from './cloudRecovery';
 import { getCloudSyncMessage } from './cloudSyncMessages';
 
 const STORE_STATE_TABLE = 'store_state';
@@ -32,6 +32,7 @@ const versionByScope = new Map();
 const pendingCloudWrites = new Map();
 const conflictedDomains = new Set();
 const retryTimers = {};
+let recoveryRetryTimer = null;
 const scopeKey = (orgId, key) => `${orgId}:${KEY_TO_DOMAIN[key]}`;
 const serializePayload = payload => JSON.stringify(payload ?? []);
 const pendingMarkerKey = key => `ALZINO_ERP_SYNC_PENDING_${KEY_TO_DOMAIN[key]}`;
@@ -62,14 +63,20 @@ const compactCloudPayload = (key, payload) => {
   if (!defaultAccount?.qrCodeImage || payload.qrCodeImage !== defaultAccount.qrCodeImage) return payload;
   return { ...payload, qrCodeImage: null };
 };
-const preserveBeforeCloudOverwrite = (key, localPayload, cloudPayload) => {
-  const result = prepareCloudOverwrite({
+const preserveBeforeCloudOverwrite = async (key, localPayload, cloudPayload) => {
+  const result = await prepareCloudOverwriteWithFallback({
     key,
     localPayload: compactCloudPayload(key, localPayload),
     cloudPayload: compactCloudPayload(key, cloudPayload)
   });
   if (!result.canOverwrite) {
-    emitCloudSyncStatus(key, 'paused', `This device could not save a recovery copy of ${key}. Its local data was kept; free device storage and retry cloud sync.`);
+    emitCloudSyncStatus(key, 'paused', 'Cloud sync is retrying automatically after securing a recovery copy. Your local data is kept.');
+    if (typeof window !== 'undefined' && !recoveryRetryTimer) {
+      recoveryRetryTimer = setTimeout(() => {
+        recoveryRetryTimer = null;
+        window.dispatchEvent(new Event('alzino-cloud-hydration-retry'));
+      }, 30_000);
+    }
     return false;
   }
   if (result.recoveryDraft && typeof window !== 'undefined') {
@@ -324,7 +331,7 @@ export const syncPublishedCatalog = (inventory = []) => {
 
 const authRequired = () => ({ success: false, reason: 'Sign in with an authorized shop account to sync data.' });
 
-const applyCloudSnapshotOrRestorePending = (orgId, key, cloudPayload, cloudVersion, setter) => {
+const applyCloudSnapshotOrRestorePending = async (orgId, key, cloudPayload, cloudVersion, setter) => {
   let marker;
   let localPayload;
   try {
@@ -334,7 +341,7 @@ const applyCloudSnapshotOrRestorePending = (orgId, key, cloudPayload, cloudVersi
     clearPendingMarker(key);
   }
   if (!marker || localPayload == null) {
-    if (!marker && localPayload != null && !preserveBeforeCloudOverwrite(key, localPayload, cloudPayload)) return localPayload;
+    if (!marker && localPayload != null && !await preserveBeforeCloudOverwrite(key, localPayload, cloudPayload)) return localPayload;
     clearPendingMarker(key);
     setter?.(cloudPayload);
     return cloudPayload;
@@ -344,7 +351,7 @@ const applyCloudSnapshotOrRestorePending = (orgId, key, cloudPayload, cloudVersi
   const serializedPending = serializePayload(pendingData);
   const resolution = resolveCloudSnapshot({ marker, localPayload: pendingData, cloudPayload, cloudVersion });
   if (resolution.action === 'use-cloud') {
-    if (!preserveBeforeCloudOverwrite(key, pendingData, cloudPayload)) {
+    if (!await preserveBeforeCloudOverwrite(key, pendingData, cloudPayload)) {
       setter?.(localPayload);
       return localPayload;
     }
@@ -580,18 +587,18 @@ export const pullAllFromCloud = async (setters = {}) => {
   if (error) return { success: false, error: error.message };
   let count = 0;
   const foundDomains = new Set();
-  (data || []).forEach(row => {
+  for (const row of (data || [])) {
     const key = DOMAIN_TO_KEY[row.domain];
-    if (!key || !setters[key] || row.payload === undefined) return;
+    if (!key || !setters[key] || row.payload === undefined) continue;
     foundDomains.add(key);
     rememberCloudDomain(orgId, key);
     const scope = scopeKey(orgId, key);
     lastCloudPayloads.set(scope, serializePayload(row.payload));
     versionByScope.set(scope, Number(row.version || 1));
-    const recoveredPayload = applyCloudSnapshotOrRestorePending(orgId, key, row.payload, Number(row.version || 1), setters[key]);
+    const recoveredPayload = await applyCloudSnapshotOrRestorePending(orgId, key, row.payload, Number(row.version || 1), setters[key]);
     try { localStorage.setItem(`ALZINO_ERP_${key}`, JSON.stringify(recoveredPayload)); } catch {}
     count++;
-  });
+  }
   for (const key of SYNC_KEYS) {
     if (foundDomains.has(key)) continue;
     versionByScope.set(scopeKey(orgId, key), 0);
@@ -605,7 +612,7 @@ export const pullAllFromCloud = async (setters = {}) => {
       pendingCloudWrites.delete(key);
       if (debounceTimers[key]) clearTimeout(debounceTimers[key]);
       conflictedDomains.delete(key);
-      const recoveredPayload = applyCloudSnapshotOrRestorePending(orgId, key, [], 0, setters[key]);
+      const recoveredPayload = await applyCloudSnapshotOrRestorePending(orgId, key, [], 0, setters[key]);
       try { localStorage.setItem(`ALZINO_ERP_${key}`, JSON.stringify(recoveredPayload)); } catch {}
       if (!conflictedDomains.has(key)) try { localStorage.removeItem(`ALZINO_ERP_SYNC_CONFLICT_${KEY_TO_DOMAIN[key]}`); } catch {}
     }
@@ -648,7 +655,7 @@ export const pullCollectionFromCloud = async (key, setter) => {
       if (debounceTimers[key]) clearTimeout(debounceTimers[key]);
       conflictedDomains.delete(key);
     }
-    payload = applyCloudSnapshotOrRestorePending(orgId, key, payload, Number(row?.version || 0), setter);
+    payload = await applyCloudSnapshotOrRestorePending(orgId, key, payload, Number(row?.version || 0), setter);
     try { localStorage.setItem(`ALZINO_ERP_${key}`, JSON.stringify(payload)); } catch {}
     if (!conflictedDomains.has(key)) {
       try { localStorage.removeItem(`ALZINO_ERP_SYNC_CONFLICT_${KEY_TO_DOMAIN[key]}`); } catch {}
@@ -733,7 +740,7 @@ export const subscribeRealtimeSync = (setters = {}) => {
 
   const reportReconnectFailure = error => {
     console.warn('[CloudSync] Realtime subscription error:', error);
-    emitCloudSyncStatus('REALTIME', 'paused', 'Live updates are reconnecting. Your store data remains saved locally; use Sync now to refresh cloud records.');
+    emitCloudSyncStatus('REALTIME', 'paused', 'Live updates are reconnecting. Your changes are saved on this device and will refresh automatically.');
     scheduleReconnect();
   };
 
@@ -769,7 +776,7 @@ export const subscribeRealtimeSync = (setters = {}) => {
       .on('postgres_changes', {
         event: '*', schema: 'public', table: STORE_STATE_TABLE,
         filter: `organization_id=eq.${orgId}`
-      }, payload => {
+      }, async payload => {
         const row = payload.eventType === 'DELETE' ? payload.old : payload.new;
         const key = row?.domain && DOMAIN_TO_KEY[row.domain];
         if (!key || !setters[key]) return;
@@ -777,7 +784,7 @@ export const subscribeRealtimeSync = (setters = {}) => {
         if (payload.eventType === 'DELETE') {
           let localPayload = null;
           try { localPayload = JSON.parse(localStorage.getItem(`ALZINO_ERP_${key}`) || 'null'); } catch {}
-          if (!preserveBeforeCloudOverwrite(key, localPayload, [])) return;
+          if (!await preserveBeforeCloudOverwrite(key, localPayload, [])) return;
           rememberCloudDomain(orgId, key);
           pendingCloudWrites.delete(key);
           clearPendingMarker(key);
@@ -835,7 +842,7 @@ export const subscribeRealtimeSync = (setters = {}) => {
       if (!['CHANNEL_ERROR', 'TIMED_OUT', 'CLOSED'].includes(status)) return;
       console.warn(`[CloudSync] Realtime channel ${status}:`, error || 'No error details provided.');
       reconcileAfterReconnect = true;
-      emitCloudSyncStatus('REALTIME', 'paused', 'Live updates are reconnecting. Your store data remains saved locally; use Sync now to refresh cloud records.');
+      emitCloudSyncStatus('REALTIME', 'paused', 'Live updates are reconnecting. Your changes are saved on this device and will refresh automatically.');
       if (status === 'CHANNEL_ERROR') {
         // Supabase retries channel errors; keep this channel current so its
         // subsequent SUBSCRIBED callback can reconcile cloud state.

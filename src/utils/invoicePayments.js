@@ -3,6 +3,17 @@ const numericOrZero = value => {
   return Number.isFinite(amount) ? amount : 0;
 };
 
+export const getInvoiceSettlement = ({ total, paid, financed = false } = {}) => {
+  const grandTotal = Math.max(0, numericOrZero(total));
+  const paidAmount = Math.min(grandTotal, Math.max(0, numericOrZero(paid)));
+  const balanceDue = financed ? 0 : Math.max(0, grandTotal - paidAmount);
+  return {
+    paidAmount,
+    balanceDue,
+    paymentStatus: financed ? 'EMI_SANCTIONED' : (balanceDue > 0 ? (paidAmount > 0 ? 'PARTIAL' : 'KHATA_DUE') : 'PAID')
+  };
+};
+
 export const applyPaymentToInvoice = (invoice, payment = {}) => {
   if (!invoice) return invoice;
   const requestedAmount = numericOrZero(payment.amount);

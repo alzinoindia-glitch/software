@@ -14,5 +14,5 @@ export const getCloudSyncMessage = (error, { online = true, operation = 'sync' }
 
   return operation === 'load'
     ? 'The latest store data could not be loaded. Nothing was changed. Check your connection and retry before editing.'
-    : 'Cloud sync is temporarily unavailable. Your changes are saved on this device; tap Sync now to retry.';
+    : 'Cloud sync is temporarily unavailable. Your changes are saved on this device and will retry automatically.';
 };
