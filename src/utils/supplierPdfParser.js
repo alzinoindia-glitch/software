@@ -272,6 +272,7 @@ export function parseSupplierOcrRows(pages) {
         : Math.round((lineTotal.value / quantityToken.value) * 100) / 100;
       candidates.push({
         name,
+        ocrY: row.y,
         hsn,
         quantity: quantityToken.value,
         // When the printed unit rate times Qty equals the final line amount,
@@ -288,12 +289,70 @@ export function parseSupplierOcrRows(pages) {
         extractionConfidence: 'review'
       });
     }
-    // OCR frequently emits the same row twice when text boxes overlap.
-    const seen = new Set();
-    candidates.forEach(candidate => {
+    // Scanned invoices often center the quantity and price vertically in a
+    // tall table cell while the product name wraps across several OCR lines.
+    // Recover these rows by finding numeric anchors first, then collecting the
+    // description from the surrounding cell band.
+    const numericAnchors = rows.map(row => {
+      const numbers = row.items.flatMap(item => numberTokens(textOf(item)).map(token => ({ ...token, x: xOf(item) })));
+      const isMoney = token => token.value >= 10
+        && (!Number.isInteger(token.value) || String(Math.trunc(token.value)).length < 6);
+      const qtyToken = numbers.filter(token => token.x > 25
+          && Number.isInteger(token.value) && token.value >= 1 && token.value <= 999)
+        .sort((a, b) => b.x - a.x)
+        .find(token => numbers.filter(item => item.x > token.x && isMoney(item)).length >= 2);
+      if (!qtyToken) return null;
+      const money = numbers.filter(token => token.x > qtyToken.x && isMoney(token));
+      const amount = [...money].sort((a, b) => b.x - a.x || b.index - a.index)[0];
+      const unitPrice = money.filter(token => token.x > qtyToken.x && token !== amount)
+        .sort((a, b) => a.x - b.x)[0];
+      return { row, qtyToken, amount, unitPrice, money };
+    }).filter(Boolean).sort((a, b) => b.row.y - a.row.y);
+    for (let index = 0; index < numericAnchors.length; index += 1) {
+      const anchor = numericAnchors[index];
+      const previous = numericAnchors[index - 1];
+      const next = numericAnchors[index + 1];
+      const top = previous ? (previous.row.y + anchor.row.y) / 2
+        : anchor.row.y + Math.max(28, next ? anchor.row.y - next.row.y : 28);
+      const bottom = next ? (anchor.row.y + next.row.y) / 2
+        : anchor.row.y - Math.max(28, previous ? previous.row.y - anchor.row.y : 28);
+      const cell = (page || []).filter(item => yOf(item) <= top && yOf(item) >= bottom);
+      const name = cell.filter(item => xOf(item) > 25 && xOf(item) < anchor.qtyToken.x
+          && /[a-z]{2,}/i.test(textOf(item)) && !/^\d{6,10}$/.test(textOf(item)))
+        .sort((a, b) => yOf(b) - yOf(a) || xOf(a) - xOf(b))
+        .map(textOf).join(' ').replace(/[^\p{L}\p{N}&+./()' -]/gu, ' ').replace(/\s+/g, ' ').trim();
+      if (name.length < 3) continue;
+      const amount = anchor.amount.value;
+      const rateMatchesTotal = Boolean(anchor.unitPrice
+        && Math.abs(anchor.unitPrice.value * anchor.qtyToken.value - amount) <= Math.max(2, amount * 0.005));
+      const unitCost = rateMatchesTotal ? anchor.unitPrice.value
+        : Math.round((amount / anchor.qtyToken.value) * 100) / 100;
+      const rowText = cell.map(textOf).join(' ');
+      const percentMatch = rowText.match(/\b(\d{1,2}(?:\.\d+)?)\s*%/);
+      const gstRate = percentMatch ? Number(percentMatch[1]) : null;
+      const includesGst = Boolean(gstRate && rateMatchesTotal);
+      const key = `${name.toLowerCase()}|${anchor.qtyToken.value}|${unitCost}`;
+      if (candidates.some(candidate => candidate.quantity === anchor.qtyToken.value
+        && Math.abs(candidate.unitCost - unitCost) < 0.02
+        && (candidate.ocrY == null || Math.abs(candidate.ocrY - anchor.row.y) <= 12))) continue;
+      candidates.push({
+        name,
+        ocrY: anchor.row.y,
+        hsn: cell.find(item => /^\d{6,10}$/.test(textOf(item)) && xOf(item) < anchor.qtyToken.x)?.str || '',
+        quantity: anchor.qtyToken.value,
+        unitCost,
+        gstRate,
+        unitCostIncludesGst: gstRate ? includesGst : null,
+        gstAmountPerUnit: gstRate && includesGst
+          ? Math.round((unitCost * gstRate / (100 + gstRate) + Number.EPSILON) * 100) / 100 : null,
+        identifiers: [], imei1Values: [], imei2Values: [], extractionConfidence: 'review'
+      });
+    }
+    const unique = new Set();
+    for (const candidate of [...candidates].sort((a, b) => (b.ocrY || 0) - (a.ocrY || 0))) {
       const key = `${candidate.name.toLowerCase()}|${candidate.quantity}|${candidate.unitCost}`;
-      if (!seen.has(key)) { seen.add(key); results.push(candidate); }
-    });
+      if (!unique.has(key)) { unique.add(key); const { ocrY, ...result } = candidate; results.push(result); }
+    }
   }
   return results;
 }
