@@ -357,6 +357,83 @@ export function parseSupplierOcrRows(pages) {
   return results;
 }
 
+export function parseSupplierOcrInvoiceTable(pages) {
+  const output = [];
+  for (const page of pages || []) {
+    const rows = groupByBaseline(page || []);
+    const anchors = rows.map(row => {
+      const cell = (min, max) => row.items.filter(item => xOf(item) >= min && xOf(item) < max);
+      const serial = cell(6, 35).map(item => numeric(textOf(item))).find(value => Number.isInteger(value) && value > 0 && value <= 999);
+      let quantity = cell(315, 370).map(item => numeric(textOf(item))).find(value => Number.isInteger(value) && value > 0 && value <= 999);
+      const rateToken = cell(370, 428).find(item => numberTokens(textOf(item)).length);
+      const amountToken = cell(520, 600).find(item => numberTokens(textOf(item)).length);
+      if (!serial || !rateToken || !amountToken) return null;
+      let unitCost = numeric(textOf(rateToken));
+      // OCR occasionally drops the decimal mark in rates such as 1,930.00.
+      if (unitCost >= 100000 && unitCost < 10000000) unitCost /= 100;
+      if (unitCost < 1 || unitCost > 1000000) return null;
+      if (!quantity) {
+        const amount = numeric(textOf(amountToken));
+        const ratio = amount / unitCost;
+        // A few printed digits are misread as letters; infer Qty only when the
+        // independently printed line amount is an exact rate multiple.
+        if (Number.isInteger(ratio) && ratio >= 1 && ratio <= 999) quantity = ratio;
+      }
+      if (!quantity) return null;
+      const gstText = cell(425, 515).map(textOf).join(' ');
+      const gstRate = gstText.match(/\b(\d{1,2}(?:\.\d+)?)\s*%/);
+      return { row, serial, quantity, unitCost, gstRate: gstRate ? Number(gstRate[1]) : null };
+    }).filter(Boolean).sort((a, b) => b.row.y - a.row.y);
+
+    const descriptionRows = rows.map(row => ({
+      y: row.y,
+      items: row.items.filter(item => xOf(item) >= 28 && xOf(item) < 200
+        && /[\p{L}\p{N}]/u.test(textOf(item)))
+    })).filter(row => row.items.length).sort((a, b) => b.y - a.y);
+    const descriptionClusters = [];
+    for (const row of descriptionRows) {
+      const text = row.items.map(textOf).join(' ');
+      if (/\b(item\s*name|description|particulars|total|taxable|cgst|sgst|invoice|bank details)\b/i.test(text)) continue;
+      const cluster = descriptionClusters.at(-1);
+      if (!cluster || cluster.lastY - row.y > 14) descriptionClusters.push({ y: row.y, lastY: row.y, rows: [row] });
+      else {
+        cluster.rows.push(row);
+        cluster.lastY = row.y;
+        cluster.y = cluster.rows.reduce((sum, part) => sum + part.y, 0) / cluster.rows.length;
+      }
+    }
+    const firstAnchorY = anchors[0]?.row.y || 0;
+    const lastAnchorY = anchors.at(-1)?.row.y || 0;
+    const parsedLineValue = anchors.reduce((sum, anchor) => sum + anchor.quantity * anchor.unitCost, 0);
+    const invoiceTotalMatches = anchors.some(anchor => anchor.gstRate != null)
+      && rows.some(row => row.y < lastAnchorY - 8 && row.items.some(item => xOf(item) >= 520
+        && numberTokens(textOf(item)).some(token => Math.abs(token.value - parsedLineValue) <= Math.max(1, parsedLineValue * 0.002))));
+    for (const anchor of anchors) {
+      const nameCluster = descriptionClusters
+        .filter(cluster => cluster.y <= firstAnchorY + 2 && cluster.y >= lastAnchorY - 2)
+        .sort((a, b) => Math.abs(a.y - anchor.row.y) - Math.abs(b.y - anchor.row.y))[0];
+      if (!nameCluster) continue;
+      const name = nameCluster.rows.flatMap(row => row.items.sort((a, b) => xOf(a) - xOf(b)))
+        .map(textOf).join(' ')
+        .replace(/[^\p{L}\p{N}&+./()' -]/gu, ' ')
+        .replace(/\s+/g, ' ').trim()
+        .replace(/^(?:\d{1,3}\s+)?\|\s*/, '')
+        .replace(/\s+/g, ' ');
+      if (name.length < 3 || !/[a-z]{2}/i.test(name)) continue;
+      const hsn = anchor.row.items.find(item => xOf(item) >= 200 && xOf(item) < 315 && /^\d{6,10}$/.test(textOf(item)))?.str || '';
+      output.push({
+        name, hsn, quantity: anchor.quantity, unitCost: Math.round(anchor.unitCost * 100) / 100,
+        gstRate: anchor.gstRate, unitCostIncludesGst: anchor.gstRate == null || !invoiceTotalMatches ? null : true,
+        gstAmountPerUnit: null,
+        identifiers: [], imei1Values: [], imei2Values: [], extractionConfidence: 'review'
+      });
+    }
+  }
+  return output;
+}
+
+
+
 export function supplierPdfOcrWordsToItems(words, viewport, scale = 1, lines = []) {
   const lineWords = (lines || []).flatMap(line => (line.words || []).map(word => ({ word, baseline: line.baseline?.y0 })));
   const sourceWords = lineWords.length ? lineWords : (words || []).map(word => ({ word, baseline: null }));

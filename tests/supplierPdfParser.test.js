@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseSupplierOcrRows, parseSupplierPdfItems, parseSupplierPdfPages, supplierPdfOcrResultToItems, supplierPdfOcrWordsToItems } from '../src/utils/supplierPdfParser.js';
+import { parseSupplierOcrInvoiceTable, parseSupplierOcrRows, parseSupplierPdfItems, parseSupplierPdfPages, supplierPdfOcrResultToItems, supplierPdfOcrWordsToItems } from '../src/utils/supplierPdfParser.js';
 
 const textItem = (str, x, y) => ({ str, transform: [1, 0, 0, 1, x, y] });
 
@@ -18,6 +18,21 @@ test('reads Tesseract.js v7 nested blocks when converting scanned PDF OCR output
   assert.equal(parsed[0].name, 'Butterfly Mixer');
   assert.equal(parsed[0].quantity, 2);
   assert.equal(parsed[0].unitCost, 1705);
+});
+
+test('parses numbered scanned invoice rows and keeps wrapped product descriptions together', () => {
+  const row = (str, x, y) => ({ str, isOcrWord: true, transform: [1, 0, 0, 1, x, y] });
+  const parsed = parseSupplierOcrInvoiceTable([[
+    row('Item Name', 40, 820), row('Quantity', 330, 820), row('Price', 390, 820), row('Amount', 540, 820),
+    row('1', 10, 800), row('Mixer', 40, 800), row('85094090', 210, 800), row('2', 337, 800), row('1,000.00', 382, 800), row('(18%)', 455, 800), row('2,000.00', 540, 800),
+    row('2', 10, 760), row('Triply Kadai', 40, 785), row('with Steel Lid', 40, 773), row('26cm', 40, 760), row('732393', 210, 760), row('4', 337, 760), row('1,500.00', 382, 760), row('(5%)', 455, 760), row('6,000.00', 540, 760),
+    row('Total', 40, 700), row('6', 337, 700), row('8,000.00', 540, 700)
+  ]]);
+  assert.equal(parsed.length, 2);
+  assert.deepEqual(parsed.map(line => [line.name, line.quantity, line.unitCost, line.hsn]), [
+    ['Mixer', 2, 1000, '85094090'],
+    ['Triply Kadai with Steel Lid 26cm', 4, 1500, '732393']
+  ]);
 });
 
 test('extracts product rows from a variable supplier table with wrapped descriptions', () => {
@@ -217,6 +232,21 @@ test('recovers all 19 rows and 45 units from the Vijay Enterprises invoice table
   assert.equal(recovered[0].unitCostIncludesGst, true);
   assert.equal(recovered[9].gstRate, 5);
   assert.equal(recovered[9].hsn, '732393');
+
+  const alignedItems = sourceRows.flatMap(([name, hsn, quantity, rate, gst, total], index) => {
+    const y = 1100 - index * 25;
+    return [
+      textItem(String(index + 1), 10, y), textItem(name, 40, y),
+      ...(hsn ? [textItem(hsn, 210, y)] : []), textItem(String(quantity), 337, y),
+      textItem(String(rate), 382, y), textItem(gst, 455, y), textItem(String(total), 540, y)
+    ];
+  });
+  alignedItems.push(textItem('Total 45 144415', 540, 600));
+  const tableRows = parseSupplierOcrInvoiceTable([alignedItems]);
+  assert.equal(tableRows.length, 19);
+  assert.equal(tableRows.reduce((sum, line) => sum + line.quantity, 0), 45);
+  assert.equal(tableRows.reduce((sum, line) => sum + line.unitCost * line.quantity, 0), 144415);
+  assert.equal(tableRows[0].unitCostIncludesGst, true);
 });
 
 test('keeps wrapped OCR descriptions with the centered quantity and cost row', () => {
