@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { getAvailableCategories, isImeiTrackedCategory, saveCustomCategory } from '../utils/customTaxonomy';
 import { getSupplierBillDocument, saveSupplierBillDocument } from '../utils/supplierBillStore';
+import { compressImageFile, saveProductImage } from '../utils/productImageStore';
 import { getPurchaseCostBreakdown, getSalePriceBreakdown } from '../utils/gstPricing';
 import { countUniqueSupplierBills, getNetSupplierAllocations } from '../utils/supplierAccounting';
 import { applySupplierPayment } from '../utils/supplierPayments';
@@ -27,7 +28,7 @@ import { getSupplierLineIdentifiers, normalizeSupplierLineIdentifiers, parseSupp
 import { findDuplicateSupplier, normalizeSupplierName, normalizeSupplierPhone, validateSupplierDetails } from '../utils/supplierIdentity';
 import { autoMapHistoricalSupplierBillLines, findHistoricalBillProductMatch, mapHistoricalSupplierBillLines, suggestHistoricalBillProductMappings } from '../utils/supplierHistoryMapping';
 
-const newInwardLine = () => ({ id: `LINE-${Date.now()}-${Math.random()}`, productId: '', quantity: '1', unitCost: '', unitCostIncludesGst: null, sellPrice: '', sellPriceIncludesGst: true, billGstRate: null, isNewProduct: false, newProductName: '', newProductCategory: '', newProductCategoryCustom: '', newProductBrand: '', newProductHsn: '', newProductMrp: '', newProductGstRate: '', identifiers: [], imei1Values: [], imei2Values: [] });
+const newInwardLine = () => ({ id: `LINE-${Date.now()}-${Math.random()}`, productId: '', quantity: '1', unitCost: '', unitCostIncludesGst: null, sellPrice: '', sellPriceIncludesGst: true, billGstRate: null, isNewProduct: false, newProductName: '', newProductCategory: '', newProductCategoryCustom: '', newProductBrand: '', newProductHsn: '', newProductMrp: '', newProductGstRate: '', newProductImage: '', newProductImageLoading: false, identifiers: [], imei1Values: [], imei2Values: [] });
 const getSupplierDraftCategory = line => line?.newProductCategory === '__add_custom__'
   ? String(line?.newProductCategoryCustom || '').trim()
   : String(line?.newProductCategory || '').trim();
@@ -356,6 +357,17 @@ export default function ExpenseSupplier({
   };
 
   const updateInwardLine = (lineId, updates) => setInwardItems(previous => previous.map(line => line.id === lineId ? { ...line, ...updates } : line));
+  const handleInwardProductImage = async (lineId, file) => {
+    if (!file) return;
+    updateInwardLine(lineId, { newProductImageLoading: true });
+    try {
+      const image = await compressImageFile(file);
+      updateInwardLine(lineId, { newProductImage: image, newProductImageLoading: false });
+    } catch (error) {
+      updateInwardLine(lineId, { newProductImageLoading: false });
+      alert(error.message || 'Could not read this product image. Choose a JPG, PNG, WEBP or HEIC image.');
+    }
+  };
 
   const editSupplierBill = (supplierId, bill) => {
     if (role !== 'admin') return;
@@ -632,6 +644,7 @@ export default function ExpenseSupplier({
         mrp: Number(line.newProductMrp) || Number(line.sellPrice) || 0,
         gstRate: newProductGstRate,
         isGst: newProductGstRate > 0,
+        ...(line.newProductImage ? { images: { front: true, back: false, v: Date.now() } } : {}),
         stock: 0, lowStockThreshold: 2, rack: 'R-01', bin: 'B-01', locations: [],
         units: [], imeis: [], serialNumbers: [], barcodes: [], status: 'Active', isPublished: false,
         supplierId: selectedSupplierId,
@@ -648,6 +661,7 @@ export default function ExpenseSupplier({
           ...matchedProduct,
           gstRate: newProductGstRate,
           isGst: newProductGstRate > 0,
+          ...(line.newProductImage ? { images: { ...(matchedProduct.images || {}), front: true, v: Date.now() } } : {}),
           hsn: proposedProduct.hsn || matchedProduct.hsn || '',
           sellPrice: Number(line.sellPrice) || matchedProduct.sellPrice || 0,
           sellPriceIncludesGst: line.sellPriceIncludesGst !== false
@@ -725,6 +739,7 @@ export default function ExpenseSupplier({
       gstAmount: Math.round((cost.gst * line.quantity + Number.EPSILON) * 100) / 100,
       sellPrice: Number(line.sellPrice) || 0,
       sellPriceIncludesGst: Boolean(line.sellPriceIncludesGst),
+      hasProductImage: Boolean(line.newProductImage && !recordHistoryOnly),
       identifiers: [...new Set([...(line.identifiers || []), ...(line.imei1Values || []), ...(line.imei2Values || [])])],
       imei1Values: [...new Set(line.imei1Values || [])],
       imei2Values: [...new Set(line.imei2Values || [])]
@@ -754,6 +769,16 @@ export default function ExpenseSupplier({
           alert('A product from this bill has already been sold or cannot be traced to an unsold stock unit. Keep it on the edited bill and adjust its remaining quantity instead.');
           return;
         }
+      }
+    }
+    if (!recordHistoryOnly) {
+      try {
+        await Promise.all(validLines.filter(line => line.newProductImage).map(line =>
+          saveProductImage(line.productId || line.product.id, 'front', line.newProductImage)
+        ));
+      } catch (error) {
+        alert(`Could not save a product image: ${error.message || 'browser storage unavailable'}. No bill or stock was changed.`);
+        return;
       }
     }
     const attachmentId = inwardDocument ? `SUPDOC-${billId}` : existingBill?.attachment?.id || '';
@@ -863,6 +888,7 @@ export default function ExpenseSupplier({
           ...(latestReceived.sellPrice > 0 ? { sellPrice: latestReceived.sellPrice, sellPriceIncludesGst: latestReceived.sellPriceIncludesGst } : {})
         } : {}),
         ...(addedQty ? { supplierId: selectedSupplierId, supplierName: supplier?.name || '' } : {}),
+        ...(received.some(line => line.hasProductImage) ? { images: { ...(item.images || {}), front: true, v: Date.now() } } : {}),
         imeis: imeiTracked ? [...(item.imeis || []).filter(value => !oldIdentifiers.includes(value)), ...appendedIdentifiers] : (item.imeis || []),
         serialNumbers: imeiTracked ? (item.serialNumbers || []) : [...(item.serialNumbers || []).filter(value => !oldIdentifiers.includes(value)), ...appendedIdentifiers],
         barcodes: [...(item.barcodes || []).filter(value => !oldUnitBarcodes.includes(value)), ...addedUnits.map(unit => unit.barcode)],
@@ -1779,6 +1805,21 @@ export default function ExpenseSupplier({
                         <input className="input-field" value={line.newProductBrand} onChange={event => updateInwardLine(line.id, { newProductBrand: event.target.value })} placeholder="Brand (optional)" aria-label={`New product ${index + 1} brand`} />
                         <input className="input-field" type="text" inputMode="numeric" maxLength={8} value={line.newProductHsn || ''} onChange={event => updateInwardLine(line.id, { newProductHsn: event.target.value.replace(/\D/g, '').slice(0, 8) })} placeholder="HSN code (optional)" aria-label={`New product ${index + 1} HSN code`} />
                         <select className="input-field" value={line.newProductGstRate} onChange={event => updateInwardLine(line.id, { newProductGstRate: event.target.value })} aria-label={`New product ${index + 1} GST rate`} required><option value="">Choose GST rate *</option><option value="0">Non-GST</option><option value="5">5% GST</option><option value="12">12% GST</option><option value="18">18% GST</option><option value="28">28% GST</option></select>
+                        <div style={{ gridColumn: '1 / -1', display: 'grid', gridTemplateColumns: 'minmax(0,1fr) auto', alignItems: 'center', gap: 8 }}>
+                          <div>
+                            <label style={{ display: 'block', fontSize: '0.68rem', fontWeight: 600, marginBottom: 3 }}>Product image (optional)</label>
+                            <input type="file" accept="image/*" disabled={recordHistoryOnly || line.newProductImageLoading} onChange={event => {
+                              const file = event.target.files?.[0];
+                              if (file) handleInwardProductImage(line.id, file);
+                              event.target.value = '';
+                            }} className="input-field" aria-label={`Product image for ${line.newProductName || line.importedName || `product ${index + 1}`}`} />
+                            <small style={{ display: 'block', color: 'var(--text-secondary)', marginTop: 3 }}>{recordHistoryOnly ? 'Add the image later from Inventory.' : line.newProductImageLoading ? 'Preparing image…' : 'You can also add or change it later in Inventory.'}</small>
+                          </div>
+                          {line.newProductImage && <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                            <img src={line.newProductImage} alt={`Product preview ${index + 1}`} style={{ width: 54, height: 54, objectFit: 'contain', borderRadius: 6, background: '#fff', border: '1px solid var(--border-color)' }} />
+                            <button type="button" className="btn-outline" onClick={() => updateInwardLine(line.id, { newProductImage: '' })} style={{ padding: '0.25rem 0.4rem', fontSize: '0.65rem' }}>Remove</button>
+                          </div>}
+                        </div>
                         <SupplierIdentifierSlots line={line} index={index} category={getSupplierDraftCategory(line)} updateInwardLine={updateInwardLine} />
                       </div>}
                       {line.productId && !line.isNewProduct && (() => {
