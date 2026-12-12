@@ -166,9 +166,7 @@ export default function ExpenseSupplier({
   const [supplierSearch, setSupplierSearch] = useState('');
   const [selectedSupplierProfileId, setSelectedSupplierProfileId] = useState('');
   const [selectedSupplierBillDetail, setSelectedSupplierBillDetail] = useState(null);
-  const [showSupplierInvoices, setShowSupplierInvoices] = useState(false);
-  const [showSupplierStock, setShowSupplierStock] = useState(false);
-  const [showSupplierPayments, setShowSupplierPayments] = useState(false);
+  const [supplierProfileTab, setSupplierProfileTab] = useState('invoices');
   const [suppName, setSuppName] = useState('');
   const [suppContact, setSuppContact] = useState('');
   const [suppPhone, setSuppPhone] = useState('');
@@ -1388,13 +1386,14 @@ export default function ExpenseSupplier({
               ].map(([label, value]) => <div key={label} style={{ padding: '0.8rem 0.9rem', border: '1px solid var(--border-color)', borderRadius: 14, background: 'var(--surface-secondary, var(--surface-primary))' }}><small style={{ color: 'var(--text-secondary)' }}>{label}</small><strong style={{ display: 'block', fontSize: '1.25rem', marginTop: 3 }}>{value}</strong></div>)}
             </div>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, marginTop: 8, color: 'var(--text-secondary)', fontSize: '0.82rem' }}><span>Purchase ₹{selectedSupplierPurchaseValue.toLocaleString('en-IN')}</span><span>Due ₹{selectedSupplierTotalDue.toLocaleString('en-IN')}</span></div>
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 14 }}>
-              <button type="button" className="btn-primary" onClick={() => setShowSupplierInvoices(value => !value)} style={{ borderRadius: 999, paddingInline: 18 }}>{showSupplierInvoices ? 'Hide invoices' : `Invoices · ${selectedSupplierBillCount}`}</button>
-              <button type="button" className="btn-outline" onClick={() => setShowSupplierStock(value => !value)} style={{ borderRadius: 999, paddingInline: 18 }}>{showSupplierStock ? 'Hide stock & sales' : 'Stock & sales'}</button>
-              <button type="button" className="btn-outline" onClick={() => setShowSupplierPayments(value => !value)} style={{ borderRadius: 999, paddingInline: 18 }}>{showSupplierPayments ? 'Hide payments' : 'Payments'}</button>
+            <div role="group" aria-label="Supplier details" className="supplier-profile-tabs" style={{ marginTop: 14 }}>
+              <span aria-hidden="true" className={`supplier-profile-tab-highlight supplier-profile-tab-highlight-${supplierProfileTab}`} />
+              <button type="button" aria-pressed={supplierProfileTab === 'invoices'} className={`supplier-profile-tab ${supplierProfileTab === 'invoices' ? 'active' : ''}`} onClick={() => setSupplierProfileTab('invoices')}>Invoices <span>{selectedSupplierBillCount}</span></button>
+              <button type="button" aria-pressed={supplierProfileTab === 'stock'} className={`supplier-profile-tab ${supplierProfileTab === 'stock' ? 'active' : ''}`} onClick={() => setSupplierProfileTab('stock')}>Stock &amp; sales</button>
+              <button type="button" aria-pressed={supplierProfileTab === 'payments'} className={`supplier-profile-tab ${supplierProfileTab === 'payments' ? 'active' : ''}`} onClick={() => setSupplierProfileTab('payments')}>Payments</button>
             </div>
 
-            {showSupplierStock && <section style={{ marginTop: 14 }}>
+            {supplierProfileTab === 'stock' && <section style={{ marginTop: 14 }}>
               <h3 style={{ margin: '0 0 8px', fontSize: '0.98rem' }}>Products</h3>
               <div style={{ overflowX: 'auto', border: '1px solid var(--border-color)', borderRadius: 10 }}>
                 <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.8rem', minWidth: 570 }}>
@@ -1411,7 +1410,7 @@ export default function ExpenseSupplier({
               </div>
               <small style={{ display: 'block', marginTop: 6, color: 'var(--text-secondary)' }}>*Sold counts are linked to saved sales records. Bill stock shows only quantities tracked to that supplier batch.</small>
             </section>}
-            {showSupplierInvoices && <section style={{ marginTop: 14 }}>
+            {supplierProfileTab === 'invoices' && <section style={{ marginTop: 14 }}>
               <h3 style={{ margin: '0 0 8px', fontSize: '0.98rem' }}>Supplier invoices</h3>
               {selectedSupplierBills.length ? <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(220px,1fr))', gap: 8 }}>{[...selectedSupplierBills].sort((a, b) => String(b.date || '').localeCompare(String(a.date || ''))).map(bill => {
                 const quantity = bill.quantity || (bill.lines || []).reduce((sum, line) => sum + Number(line.quantity || 0), 0);
@@ -1448,7 +1447,7 @@ export default function ExpenseSupplier({
               </section>
             </div>}
 
-            {showSupplierPayments && <section style={{ marginTop: 16 }}>
+            {supplierProfileTab === 'payments' && <section style={{ marginTop: 16 }}>
               <h3 style={{ margin: '0 0 8px', fontSize: '0.98rem' }}>Supplier payment history</h3>
               {selectedSupplier.payments?.length ? <div style={{ overflowX: 'auto', border: '1px solid var(--border-color)', borderRadius: 10 }}><table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.8rem', minWidth: 500 }}>
                 <thead><tr style={{ textAlign: 'left', color: 'var(--text-secondary)', borderBottom: '1px solid var(--border-color)' }}><th style={{ padding: 9 }}>Date</th><th style={{ padding: 9 }}>Mode</th><th style={{ padding: 9 }}>Reference / note</th><th style={{ padding: 9, textAlign: 'right' }}>Paid</th></tr></thead>
