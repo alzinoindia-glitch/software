@@ -329,14 +329,38 @@ export const getSupplierUnitCostBreakdown = ({
 // no unit identifier are deducted from the oldest recorded supplier allocation.
 export const getNetSupplierAllocations = (line = {}, returnTransactions = []) => {
   const lineQuantity = Math.max(0, Number(line.qty || 0));
-  const allocations = (line.supplierAllocations || []).map(allocation => ({
-    ...allocation,
-    quantity: Math.max(0, Number(allocation.quantity || 0)),
-    purchaseCostTotal: Math.max(0, Number(allocation.purchaseCostTotal || 0))
-  }));
-  let unattributedQuantity = Math.max(0, Number(
-    line.unattributedSupplierQuantity ?? Math.max(0, lineQuantity - allocations.reduce((sum, item) => sum + item.quantity, 0))
-  ) || 0);
+  // Legacy invoices can contain the same source allocation more than once.
+  // Normalize those records for reporting and cap total attribution to the
+  // sold line quantity, without mutating the saved invoice.
+  let remainingQuantity = lineQuantity;
+  const allocationMap = new Map();
+  (line.supplierAllocations || []).forEach(source => {
+    if (remainingQuantity <= 0) return;
+    const sourceQuantity = Math.max(0, Number(source?.quantity || 0));
+    if (!sourceQuantity) return;
+    const quantity = Math.min(remainingQuantity, sourceQuantity);
+    const sourceCost = hasAmount(source?.purchaseCostTotal)
+      ? Math.max(0, Number(source.purchaseCostTotal) || 0) * quantity / sourceQuantity
+      : Math.max(0, Number(source?.unitCost || 0)) * quantity;
+    const supplierId = String(source?.supplierId || '');
+    const supplierBillId = String(source?.supplierBillId || '');
+    const key = `${supplierId}:${supplierBillId}`;
+    const current = allocationMap.get(key) || {
+      ...source,
+      supplierId,
+      supplierBillId,
+      quantity: 0,
+      purchaseCostTotal: 0
+    };
+    current.quantity += quantity;
+    current.purchaseCostTotal += sourceCost;
+    allocationMap.set(key, current);
+    remainingQuantity -= quantity;
+  });
+  const allocations = [...allocationMap.values()];
+  let unattributedQuantity = Math.min(remainingQuantity, Math.max(0, Number(
+    line.unattributedSupplierQuantity ?? remainingQuantity
+  ) || 0));
   const soldUnits = line.soldUnitRecords || [];
   let unassignedReturnCount = 0;
 

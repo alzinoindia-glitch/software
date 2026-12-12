@@ -118,6 +118,39 @@ test('deducts legacy returns without identifiers from the oldest supplier alloca
   ]);
 });
 
+test('caps duplicate legacy supplier allocations at the sold quantity without changing the invoice', () => {
+  const line = {
+    qty: 1,
+    supplierAllocations: Array.from({ length: 4 }, () => ({
+      supplierId: 'supplier-a', supplierName: 'Samrat', supplierBillId: 'bill-a',
+      quantity: 1, unitCost: 4290, purchaseCostTotal: 4290
+    }))
+  };
+  const saved = structuredClone(line);
+  const result = getNetSupplierAllocations(line);
+
+  assert.deepEqual(result.allocations.map(({ supplierId, supplierBillId, quantity }) => [supplierId, supplierBillId, quantity]), [
+    ['supplier-a', 'bill-a', 1]
+  ]);
+  assert.equal(result.allocations[0].purchaseCostTotal, 4290);
+  assert.equal(result.unattributedQuantity, 0);
+  assert.deepEqual(line, saved, 'report normalization does not edit the historical invoice');
+});
+
+test('caps supplier source totals when legacy invoice line quantity is reduced', () => {
+  const result = getNetSupplierAllocations({
+    qty: 1,
+    supplierAllocations: [
+      { supplierId: 'supplier-a', supplierBillId: 'bill-a', quantity: 2, purchaseCostTotal: 200 },
+      { supplierId: 'supplier-b', supplierBillId: 'bill-b', quantity: 1, purchaseCostTotal: 150 }
+    ]
+  });
+
+  assert.equal(result.allocations.reduce((sum, allocation) => sum + allocation.quantity, 0), 1);
+  assert.equal(result.allocations[0].purchaseCostTotal, 100);
+  assert.equal(result.unattributedQuantity, 0);
+});
+
 
 test('subtracts the returned unit actual cost from a mixed-cost supplier bill', () => {
   const result = getNetSupplierAllocations({
