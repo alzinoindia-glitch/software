@@ -1622,7 +1622,7 @@ export default function ExpenseSupplier({
       {/* Stock Inward Modal */}
       {showInwardModal && (
         <div className="drawer-overlay" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1rem' }}>
-          <form onSubmit={handleStockInward} className="illoca-card animate-fade-in supplier-inward-dialog" style={{ width: 'min(1800px, calc(100vw - 0.5rem))', maxWidth: 'min(1800px, calc(100vw - 0.5rem))', flex: '0 0 min(1800px, calc(100vw - 0.5rem))', boxSizing: 'border-box', maxHeight: '92vh', overflowY: 'auto', padding: '1.5rem', background: 'var(--surface-primary)' }}>
+          <form onSubmit={handleStockInward} className="illoca-card animate-fade-in supplier-inward-dialog" style={{ width: 'min(1800px, calc(100vw - 0.5rem))', maxWidth: 'min(1800px, calc(100vw - 0.5rem))', flex: '0 0 min(1800px, calc(100vw - 0.5rem))', boxSizing: 'border-box', maxHeight: '96vh', overflowY: 'auto', padding: '1rem', background: 'var(--surface-primary)' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.25rem', borderBottom: '1px solid var(--border-color)', paddingBottom: '0.75rem' }}>
               <h3 style={{ fontSize: '1.2rem' }}>{editingBillId ? 'Edit Supplier Bill & Stock Inward' : 'Purchase Stock Inward (From Supplier)'}</h3>
               <button type="button" onClick={() => { setShowInwardModal(false); setEditingBillId(''); setRecordHistoryOnly(false); }} className="btn-outline" aria-label="Close stock inward form" style={{ padding: '0.2rem 0.5rem', color: 'var(--status-red)', borderColor: 'rgba(188, 67, 58, 0.45)' }}>✕</button>
@@ -1693,7 +1693,7 @@ export default function ExpenseSupplier({
                 <button type="button" className="btn-outline" onClick={() => setInwardItems(previous => [...previous, newInwardLine()])} style={{ padding: '0.35rem 0.6rem', fontSize: '0.76rem' }}><Plus size={13} /> Add product</button>
               </div>
               <div style={{ marginTop: -8, fontSize: '0.7rem', color: 'var(--text-secondary)' }}>Choose an inventory item or create a new unpublished product. Add IMEIs or serial numbers when the invoice includes them; otherwise leave them blank and add them later from inventory.</div>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.65rem', maxHeight: '32vh', overflowY: 'auto' }}>
+              <div className="supplier-inward-items-list" style={{ display: 'flex', flexDirection: 'column', gap: '0.65rem', maxHeight: '48vh', overflowY: 'auto' }}>
                 {inwardItems.map((line, index) => (
                   <div key={line.id} className="illoca-card supplier-inward-line" style={{ padding: '0.7rem', display: 'grid', gridTemplateColumns: 'minmax(280px, 2fr) minmax(90px, 0.6fr) minmax(180px, 1.1fr) minmax(160px, 0.9fr) auto', gap: '0.5rem', alignItems: 'end' }}>
                     <div style={{ position: 'relative', minWidth: 0 }}>

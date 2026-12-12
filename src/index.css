@@ -1540,6 +1540,10 @@ body.theme-cream .hud-pill.active {
 
 
 @media (max-width: 760px) {
+  .supplier-inward-items-list {
+    max-height: 42vh !important;
+  }
+
   .supplier-inward-line {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) !important;
   }
