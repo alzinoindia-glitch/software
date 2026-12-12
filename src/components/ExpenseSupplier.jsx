@@ -1,6 +1,5 @@
 import { getLocalDateString } from '../utils/dateUtils';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
 import { 
   Receipt, 
   Truck, 
@@ -1152,6 +1151,7 @@ export default function ExpenseSupplier({
     });
   };
   const openSupplierProfile = supplierId => {
+    setSelectedSupplierBillDetail(null);
     setSelectedSupplierProfileId(supplierId);
   };
 
@@ -1354,7 +1354,7 @@ export default function ExpenseSupplier({
         <div
           className="drawer-overlay"
           role="presentation"
-          onMouseDown={event => { if (event.target === event.currentTarget) setSelectedSupplierProfileId(''); }}
+          onMouseDown={event => { if (event.target === event.currentTarget) { setSelectedSupplierBillDetail(null); setSelectedSupplierProfileId(''); } }}
           style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1rem', zIndex: 2400 }}
         >
           <section
@@ -1372,9 +1372,9 @@ export default function ExpenseSupplier({
               </div>
               <div style={{ display: 'flex', gap: 7, flexShrink: 0 }}>
                 {role === 'admin' && <button type="button" className="btn-outline" disabled={selectedSupplierTotalDue <= 0} onClick={() => { setSupplierPaymentAmount(''); setSupplierPaymentMode('Cash'); setSupplierPaymentReference(''); setSupplierPaymentNote(''); setShowSupplierPaymentModal(true); }}>Record payment</button>}
-                <button type="button" className="btn-outline" onClick={() => { setSelectedSupplierProfileId(''); editSupplier(selectedSupplier); }}>Edit supplier</button>
-                <button type="button" className="btn-primary" onClick={() => { setSelectedSupplierProfileId(''); openInwardForSupplier(selectedSupplier.id); }}><Plus size={14} /> Add bill</button>
-                <button type="button" className="btn-outline" aria-label="Close supplier profile" onClick={() => setSelectedSupplierProfileId('')}><X size={17} /></button>
+                <button type="button" className="btn-outline" onClick={() => { setSelectedSupplierBillDetail(null); setSelectedSupplierProfileId(''); editSupplier(selectedSupplier); }}>Edit supplier</button>
+                <button type="button" className="btn-primary" onClick={() => { setSelectedSupplierBillDetail(null); setSelectedSupplierProfileId(''); openInwardForSupplier(selectedSupplier.id); }}><Plus size={14} /> Add bill</button>
+                <button type="button" className="btn-outline" aria-label="Close supplier profile" onClick={() => { setSelectedSupplierBillDetail(null); setSelectedSupplierProfileId(''); }}><X size={17} /></button>
               </div>
             </header>
 
@@ -1394,7 +1394,7 @@ export default function ExpenseSupplier({
               <button type="button" aria-pressed={supplierProfileTab === 'payments'} className={`supplier-profile-tab ${supplierProfileTab === 'payments' ? 'active' : ''}`} onClick={() => setSupplierProfileTab('payments')}>Payments</button>
             </div>
 
-            {supplierProfileTab === 'stock' && <section style={{ marginTop: 14 }}>
+            {supplierProfileTab === 'stock' && <section role="tabpanel" style={{ marginTop: 14 }}>
               <h3 style={{ margin: '0 0 8px', fontSize: '0.98rem' }}>Products</h3>
               <div style={{ overflowX: 'auto', border: '1px solid var(--border-color)', borderRadius: 10 }}>
                 <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.8rem', minWidth: 570 }}>
@@ -1411,12 +1411,28 @@ export default function ExpenseSupplier({
               </div>
               <small style={{ display: 'block', marginTop: 6, color: 'var(--text-secondary)' }}>*Sold counts are linked to saved sales records. Bill stock shows only quantities tracked to that supplier batch.</small>
             </section>}
-            {supplierProfileTab === 'invoices' && <section style={{ marginTop: 14 }}>
+            {supplierProfileTab === 'invoices' && <section role="tabpanel" style={{ marginTop: 14 }}>
               <h3 style={{ margin: '0 0 8px', fontSize: '0.98rem' }}>Supplier invoices</h3>
               {selectedSupplierBills.length ? <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(220px,1fr))', gap: 8 }}>{[...selectedSupplierBills].sort((a, b) => String(b.date || '').localeCompare(String(a.date || ''))).map(bill => {
                 const quantity = bill.quantity || (bill.lines || []).reduce((sum, line) => sum + Number(line.quantity || 0), 0);
-                return <button key={bill.id} type="button" onClick={() => setSelectedSupplierBillDetail(bill)} className="btn-outline" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, borderRadius: 16, padding: '0.8rem 0.95rem', textAlign: 'left' }}><span><strong style={{ display: 'block' }}>{bill.invoiceNumber || 'Supplier bill'}</strong><small style={{ display: 'block', marginTop: 3, color: 'var(--text-secondary)' }}>{bill.date || 'Date unavailable'} · {quantity} units</small></span><strong>₹{Number(bill.totalAmount || 0).toLocaleString('en-IN')}</strong></button>;
+                const isSelected = String(selectedSupplierBillDetail?.id) === String(bill.id);
+                return <button key={bill.id} type="button" aria-expanded={isSelected} onClick={() => setSelectedSupplierBillDetail(current => String(current?.id) === String(bill.id) ? null : bill)} className={isSelected ? 'btn-primary' : 'btn-outline'} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, borderRadius: 16, padding: '0.8rem 0.95rem', textAlign: 'left' }}><span><strong style={{ display: 'block' }}>{bill.invoiceNumber || 'Supplier bill'}</strong><small style={{ display: 'block', marginTop: 3, color: isSelected ? 'rgba(255,255,255,.8)' : 'var(--text-secondary)' }}>{bill.date || 'Date unavailable'} · {quantity} units</small></span><strong>₹{Number(bill.totalAmount || 0).toLocaleString('en-IN')}</strong></button>;
               })}</div> : <div style={{ padding: 12, border: '1px solid var(--border-color)', borderRadius: 12, color: 'var(--text-secondary)' }}>No invoices saved.</div>}
+              {selectedSupplierBillDetail && <section aria-label={`Invoice ${selectedSupplierBillDetail.invoiceNumber || ''} details`} style={{ marginTop: 10, padding: 12, border: '1px solid var(--border-color)', borderRadius: 14, background: 'var(--surface-secondary, var(--surface-primary))' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10, flexWrap: 'wrap', marginBottom: 10 }}>
+                  <div><h4 style={{ margin: 0, fontSize: '0.95rem' }}>{selectedSupplierBillDetail.invoiceNumber || 'Supplier invoice'}</h4><small style={{ color: 'var(--text-secondary)' }}>{selectedSupplierBillDetail.date || 'Date unavailable'}</small></div>
+                  <div style={{ display: 'flex', gap: 18, flexWrap: 'wrap', fontSize: '0.8rem' }}><span>Bill total <strong>₹{Number(selectedSupplierBillDetail.totalAmount || 0).toLocaleString('en-IN')}</strong></span><span>Paid <strong>{isSupplierPaymentUnverified(selectedSupplierBillDetail) ? 'Unverified' : `₹${Number(selectedSupplierBillDetail.paidAmount || 0).toLocaleString('en-IN')}`}</strong></span><span>Due <strong>{isSupplierPaymentUnverified(selectedSupplierBillDetail) ? 'Unverified' : `₹${Number(selectedSupplierBillDetail.balanceDue ?? Number(selectedSupplierBillDetail.totalAmount || 0) - Number(selectedSupplierBillDetail.paidAmount || 0)).toLocaleString('en-IN')}`}</strong></span></div>
+                </div>
+                <div style={{ overflowX: 'auto', border: '1px solid var(--border-color)', borderRadius: 10, background: 'var(--surface-primary)' }}>
+                  <table style={{ width: '100%', borderCollapse: 'collapse', minWidth: 650, fontSize: '0.8rem' }}>
+                    <thead><tr style={{ textAlign: 'left', color: 'var(--text-secondary)', borderBottom: '1px solid var(--border-color)' }}><th style={{ padding: 8 }}>Product</th><th style={{ padding: 8 }}>Bought</th><th style={{ padding: 8 }}>Sold*</th><th style={{ padding: 8 }}>Bill stock left</th><th style={{ padding: 8 }}>Stock now</th><th style={{ padding: 8 }}>Buy cost / unit</th><th style={{ padding: 8, textAlign: 'right' }}>Line amount</th></tr></thead>
+                    <tbody>{getSupplierBillProductRows(selectedSupplierBillDetail).map(row => <tr key={row.key} style={{ borderBottom: '1px solid var(--border-color)' }}><td style={{ padding: 8, fontWeight: 650 }}>{row.name}{!row.product && <small style={{ display: 'block', color: 'var(--status-red)' }}>Not linked to inventory</small>}</td><td style={{ padding: 8 }}>{row.quantity}</td><td style={{ padding: 8 }}>{row.sold ?? 'Not traced'}</td><td style={{ padding: 8 }}>{row.stockLeft ?? 'Not tracked by bill'}</td><td style={{ padding: 8 }}>{row.currentStock ?? '—'}</td><td style={{ padding: 8 }}>₹{row.unitCost.toLocaleString('en-IN')}</td><td style={{ padding: 8, textAlign: 'right', fontWeight: 650 }}>₹{(row.quantity * row.unitCost).toLocaleString('en-IN')}</td></tr>)}</tbody>
+                    <tfoot><tr><td colSpan="6" style={{ padding: 8, textAlign: 'right', fontWeight: 700 }}>Items total</td><td style={{ padding: 8, textAlign: 'right', fontWeight: 700 }}>₹{getSupplierBillProductRows(selectedSupplierBillDetail).reduce((sum, row) => sum + row.quantity * row.unitCost, 0).toLocaleString('en-IN')}</td></tr></tfoot>
+                  </table>
+                </div>
+                <small style={{ display: 'block', marginTop: 7, color: 'var(--text-secondary)' }}>*Sales and bill stock are shown only when saved records identify the invoice. “Not traced” means the source records don’t identify it reliably.</small>
+                {selectedSupplierBillDetail.attachment && <button type="button" className="btn-outline" onClick={() => handleOpenSupplierBill(selectedSupplierBillDetail.attachment)} style={{ marginTop: 8 }}><FileCheck size={14} /> View source bill</button>}
+              </section>}
               {selectedSupplierUnbilledPurchases.length > 0 && <div style={{ marginTop: 10, padding: 10, border: '1px solid var(--border-color)', borderRadius: 10 }}>
                 <strong style={{ fontSize: '0.82rem' }}>Older stock purchases without an invoice ({selectedSupplierUnbilledPurchases.length})</strong>
                 <div style={{ overflowX: 'auto', marginTop: 6 }}><table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.78rem', minWidth: 460 }}>
@@ -1426,29 +1442,7 @@ export default function ExpenseSupplier({
               </div>}
             </section>}
 
-            {selectedSupplierBillDetail && createPortal(<div className="drawer-overlay" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) setSelectedSupplierBillDetail(null); }} style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1rem', zIndex: 2600 }}>
-              <section role="dialog" aria-modal="true" aria-labelledby="supplier-invoice-detail-title" onMouseDown={event => event.stopPropagation()} className="illoca-card animate-fade-in" style={{ width: 'min(760px, 100%)', maxHeight: '86vh', overflowY: 'auto', padding: '1rem', background: 'var(--surface-primary)' }}>
-                <header style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12, marginBottom: 12, borderBottom: '1px solid var(--border-color)', paddingBottom: 10 }}>
-                  <div><h3 id="supplier-invoice-detail-title" style={{ margin: 0 }}>{selectedSupplierBillDetail.invoiceNumber || 'Supplier invoice'}</h3><small style={{ color: 'var(--text-secondary)' }}>{selectedSupplier.name} · {selectedSupplierBillDetail.date || 'Date unavailable'}</small></div>
-                  <button type="button" className="btn-outline" onClick={() => setSelectedSupplierBillDetail(null)} aria-label="Close invoice details"><X size={16} /></button>
-                </header>
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(120px,1fr))', gap: 8, marginBottom: 12 }}>
-                  <div style={{ padding: 10, borderRadius: 12, background: 'var(--surface-secondary, var(--surface-primary))' }}><small>Invoice total</small><strong style={{ display: 'block', marginTop: 3 }}>₹{Number(selectedSupplierBillDetail.totalAmount || 0).toLocaleString('en-IN')}</strong></div>
-                  <div style={{ padding: 10, borderRadius: 12, background: 'var(--surface-secondary, var(--surface-primary))' }}><small>Paid</small><strong style={{ display: 'block', marginTop: 3 }}>{isSupplierPaymentUnverified(selectedSupplierBillDetail) ? 'Unverified' : `₹${Number(selectedSupplierBillDetail.paidAmount || 0).toLocaleString('en-IN')}`}</strong></div>
-                  <div style={{ padding: 10, borderRadius: 12, background: 'var(--surface-secondary, var(--surface-primary))' }}><small>Due</small><strong style={{ display: 'block', marginTop: 3 }}>{isSupplierPaymentUnverified(selectedSupplierBillDetail) ? 'Unverified' : `₹${Number(selectedSupplierBillDetail.balanceDue ?? Number(selectedSupplierBillDetail.totalAmount || 0) - Number(selectedSupplierBillDetail.paidAmount || 0)).toLocaleString('en-IN')}`}</strong></div>
-                </div>
-                <div style={{ overflowX: 'auto', border: '1px solid var(--border-color)', borderRadius: 12 }}>
-                  <table style={{ width: '100%', borderCollapse: 'collapse', minWidth: 560, fontSize: '0.82rem' }}>
-                    <thead><tr style={{ textAlign: 'left', color: 'var(--text-secondary)', borderBottom: '1px solid var(--border-color)' }}><th style={{ padding: 9 }}>Product</th><th style={{ padding: 9 }}>Bought</th><th style={{ padding: 9 }}>Sold*</th><th style={{ padding: 9 }}>Bill stock left</th><th style={{ padding: 9 }}>Stock now</th><th style={{ padding: 9 }}>Buy cost</th></tr></thead>
-                    <tbody>{getSupplierBillProductRows(selectedSupplierBillDetail).map(row => <tr key={row.key} style={{ borderBottom: '1px solid var(--border-color)' }}><td style={{ padding: 9, fontWeight: 650 }}>{row.name}{!row.product && <small style={{ display: 'block', color: 'var(--status-red)' }}>Not linked to inventory</small>}</td><td style={{ padding: 9 }}>{row.quantity}</td><td style={{ padding: 9 }}>{row.sold ?? 'Not traced'}</td><td style={{ padding: 9 }}>{row.stockLeft ?? 'Not tracked by bill'}</td><td style={{ padding: 9 }}>{row.currentStock ?? '—'}</td><td style={{ padding: 9 }}>₹{row.unitCost.toLocaleString('en-IN')}</td></tr>)}</tbody>
-                  </table>
-                </div>
-                <small style={{ display: 'block', marginTop: 8, color: 'var(--text-secondary)' }}>*Sales and leftover stock are shown for this invoice only when saved records identify that bill. “Not traced” means the source records don’t identify it reliably.</small>
-                {selectedSupplierBillDetail.attachment && <button type="button" className="btn-outline" onClick={() => handleOpenSupplierBill(selectedSupplierBillDetail.attachment)} style={{ marginTop: 10 }}><FileCheck size={14} /> View source bill</button>}
-              </section>
-            </div>, document.body)}
-
-            {supplierProfileTab === 'payments' && <section style={{ marginTop: 16 }}>
+            {supplierProfileTab === 'payments' && <section role="tabpanel" style={{ marginTop: 16 }}>
               <h3 style={{ margin: '0 0 8px', fontSize: '0.98rem' }}>Supplier payment history</h3>
               {selectedSupplier.payments?.length ? <div style={{ overflowX: 'auto', border: '1px solid var(--border-color)', borderRadius: 10 }}><table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.8rem', minWidth: 500 }}>
                 <thead><tr style={{ textAlign: 'left', color: 'var(--text-secondary)', borderBottom: '1px solid var(--border-color)' }}><th style={{ padding: 9 }}>Date</th><th style={{ padding: 9 }}>Mode</th><th style={{ padding: 9 }}>Reference / note</th><th style={{ padding: 9, textAlign: 'right' }}>Paid</th></tr></thead>
