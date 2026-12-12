@@ -35,6 +35,16 @@ export const findHistoricalBillProductMatch = (line, inventory = []) => {
   const exactId = inventory.find(product => String(product.id) === String(line?.productId));
   if (exactId) return { product: exactId, confidence: 'existing-id' };
 
+  // An admin may have linked a legacy bill by product name before the ID was
+  // persisted. Treat that saved mapping as authoritative only when unique.
+  const mappedName = String(line?.mappedProductName || '').trim().toLocaleLowerCase();
+  if (mappedName) {
+    const mappedMatches = inventory.filter(product => String(product.name || '').trim().toLocaleLowerCase() === mappedName);
+    if (mappedMatches.length === 1) return { product: mappedMatches[0], confidence: 'saved-mapped-name' };
+    const costMatches = mappedMatches.filter(product => hasSameCost(line, product));
+    if (costMatches.length === 1) return { product: costMatches[0], confidence: 'saved-mapped-name-and-cost' };
+  }
+
   const sourceName = String(line?.productName || '');
   const sourceCodes = new Set(sourceName.toLowerCase().match(/\b[a-z]{1,6}\d{2,}[a-z0-9]*\b/g) || []);
   const ranked = inventory.filter(product => hasSameCost(line, product)).map(product => {
