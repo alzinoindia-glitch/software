@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mapHistoricalSupplierBillLines, suggestHistoricalBillProductMappings } from '../src/utils/supplierHistoryMapping.js';
+import { autoMapHistoricalSupplierBillLines, findHistoricalBillProductMatch, mapHistoricalSupplierBillLines, suggestHistoricalBillProductMappings } from '../src/utils/supplierHistoryMapping.js';
 
 test('suggestions prefer existing product identity and only auto-select a unique name plus exact cost', () => {
   const inventory = [
@@ -28,6 +28,36 @@ test('ambiguous cost and name candidates are left for review', () => {
   ] }, inventory);
   assert.equal(suggestions[0].suggestedProductId, '');
   assert.equal(suggestions[0].confidence, 'review-required');
+});
+
+test('legacy names resolve only to a unique product with the same recorded buy cost', () => {
+  const inventory = [
+    { id: 'P1', name: 'Computer Multimedia Speaker Tower Fighter Core Microphone', buyCostEntered: 5490, stock: 2 },
+    { id: 'P2', name: 'GS1039 GAS STOVE PEARLS 2B SS AUTO', buyCostEntered: 3490, stock: 1 },
+    { id: 'P3', name: 'GS1039 GAS STOVE PEARLS 2B SS AUTO', buyCostEntered: 3490, stock: 3 }
+  ];
+  assert.equal(findHistoricalBillProductMatch({ productId: 'OLD', productName: 'COMP MM SPK SING TOWER FIGHTER COR MIC', unitCostEntered: 5490 }, inventory)?.product.id, 'P1');
+  assert.equal(findHistoricalBillProductMatch({ productId: 'OLD', productName: 'GS1039 GAS STOVE PEARLS 2B SS AUTO', unitCostEntered: 3490 }, inventory), null);
+  assert.equal(findHistoricalBillProductMatch({ productId: 'OLD', productName: 'COMP MM SPK SING TOWER FIGHTER COR MIC', unitCostEntered: 5390 }, inventory), null);
+});
+
+test('automatic history reconciliation preserves quantities and ignores ambiguous or cost-mismatched items', () => {
+  const inventory = [
+    { id: 'P1', name: 'SAMSUNG WASHING MACHINE SWM 7KG', buyCostEntered: 15000, stock: 1, supplierPurchases: [] },
+    { id: 'P2', name: 'Cable NDC 127 V8', buyCostEntered: 35, stock: 4 },
+    { id: 'P3', name: 'Cable NDC 129 V8', buyCostEntered: 35, stock: 5 }
+  ];
+  const suppliers = [{ id: 'S1', name: 'PM Telecom', purchaseBills: [{ id: 'B1', lines: [
+    { lineId: 'L1', productId: 'OLD', productName: 'SWM 7KG', quantity: 4, unitCostEntered: 15000, totalAmount: 60000 },
+    { lineId: 'L2', productId: 'OLD2', productName: 'NDC V8 Cable', quantity: 2, unitCostEntered: 35, totalAmount: 70 }
+  ] }] }];
+  const result = autoMapHistoricalSupplierBillLines({ inventory, suppliers });
+  assert.equal(result.mappedCount, 1);
+  assert.equal(result.suppliers[0].purchaseBills[0].lines[0].productId, 'P1');
+  assert.equal(result.suppliers[0].purchaseBills[0].lines[1].productId, 'OLD2');
+  assert.equal(result.inventory[0].stock, 1);
+  assert.equal(result.inventory[0].supplierPurchases[0].historyOnly, true);
+  assert.deepEqual(inventory[0].supplierPurchases, []);
 });
 
 test('historical mapping updates source links without changing stock, product prices, or bill amounts', () => {

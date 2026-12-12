@@ -1,5 +1,5 @@
 import { getLocalDateString } from '../utils/dateUtils';
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { 
   Receipt, 
   Truck, 
@@ -25,7 +25,7 @@ import { findMatchingInventoryVariant } from '../utils/inventoryVariantMatch';
 import { parseSupplierOcrRows, parseSupplierPdfPages, supplierPdfOcrWordsToItems } from '../utils/supplierPdfParser';
 import { getSupplierLineIdentifiers, normalizeSupplierLineIdentifiers, parseSupplierIdentifierList, validateSupplierLineIdentifiers } from '../utils/supplierIdentifiers';
 import { findDuplicateSupplier, normalizeSupplierName, normalizeSupplierPhone, validateSupplierDetails } from '../utils/supplierIdentity';
-import { mapHistoricalSupplierBillLines, suggestHistoricalBillProductMappings } from '../utils/supplierHistoryMapping';
+import { autoMapHistoricalSupplierBillLines, findHistoricalBillProductMatch, mapHistoricalSupplierBillLines, suggestHistoricalBillProductMappings } from '../utils/supplierHistoryMapping';
 
 const newInwardLine = () => ({ id: `LINE-${Date.now()}-${Math.random()}`, productId: '', quantity: '1', unitCost: '', unitCostIncludesGst: null, sellPrice: '', sellPriceIncludesGst: true, billGstRate: null, isNewProduct: false, newProductName: '', newProductCategory: '', newProductCategoryCustom: '', newProductBrand: '', newProductHsn: '', newProductMrp: '', newProductGstRate: '', identifiers: [], imei1Values: [], imei2Values: [] });
 const getSupplierDraftCategory = line => line?.newProductCategory === '__add_custom__'
@@ -143,6 +143,14 @@ export default function ExpenseSupplier({
   role 
 }) {
   const [activeSubTab, setActiveSubTab] = useState(initialSubTab); // expenses | suppliers
+
+  useEffect(() => {
+    if (role !== 'admin' || !inventory.length || !suppliers.length) return;
+    const result = autoMapHistoricalSupplierBillLines({ inventory, suppliers });
+    if (!result.mappedCount) return;
+    setInventory(result.inventory);
+    setSuppliers(result.suppliers);
+  }, [inventory, suppliers, role, setInventory, setSuppliers]);
   
   // Expense form state
   const [showExpenseModal, setShowExpenseModal] = useState(false);
@@ -1049,8 +1057,9 @@ export default function ExpenseSupplier({
     [...selectedSupplierBills].sort((a, b) => String(a.date || '').localeCompare(String(b.date || ''))).forEach(bill => {
       const lines = bill.lines?.length ? bill.lines : [{ productId: bill.productId, productName: bill.productName, quantity: bill.quantity, totalAmount: bill.totalAmount }];
       lines.forEach(line => {
-        const row = ensureRow(line.productId, line.mappedProductName || line.productName);
-        row.productName ||= line.mappedProductName || line.productName || 'Stock product';
+        const matchedProduct = findHistoricalBillProductMatch(line, inventory)?.product;
+        const row = ensureRow(matchedProduct?.id || line.productId, line.mappedProductName || matchedProduct?.name || line.productName);
+        row.productName ||= line.mappedProductName || matchedProduct?.name || line.productName || 'Stock product';
         const lineQuantity = Number(line.quantity || 0);
         const lineTotal = Number(line.totalAmount || (Number(line.unitCost || 0) * lineQuantity));
         row.purchased += lineQuantity;

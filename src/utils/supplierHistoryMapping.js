@@ -3,6 +3,12 @@ const canonicalTokens = value => {
     .replace(/\(as-written[^)]*\)/gi, ' ')
     .toLowerCase()
     .replace(/\bswm\b/g, 'samsung washing machine')
+    .replace(/\bspk\b/g, 'speaker')
+    .replace(/\bmic\b/g, 'microphone')
+    .replace(/\bcomp\b/g, 'computer')
+    .replace(/\bmm\b/g, 'multimedia')
+    .replace(/\bsing\b/g, 'singer')
+    .replace(/\bcor\b/g, 'core')
     .replace(/\btype\s*-?\s*c\b/g, 'typec')
     .replace(/\bt\/c\b/g, 'typec')
     .replace(/\biphone\b|\biph\b/g, 'iphone')
@@ -23,6 +29,27 @@ const getLineCost = line => Number(line?.unitCostEntered ?? line?.unitCost ?? 0)
 const getProductCost = product => Number(product?.buyCostEntered ?? product?.buyPrice ?? product?.buyCost ?? 0);
 const hasSameCost = (line, product) => Math.abs(getLineCost(line) - getProductCost(product)) < 0.01;
 
+/** Resolve a legacy bill line to one current product only when name/model and
+ * the recorded unit purchase cost provide a unique, strong match. */
+export const findHistoricalBillProductMatch = (line, inventory = []) => {
+  const exactId = inventory.find(product => String(product.id) === String(line?.productId));
+  if (exactId) return { product: exactId, confidence: 'existing-id' };
+
+  const sourceName = String(line?.productName || '');
+  const sourceCodes = new Set(sourceName.toLowerCase().match(/\b[a-z]{1,6}\d{2,}[a-z0-9]*\b/g) || []);
+  const ranked = inventory.filter(product => hasSameCost(line, product)).map(product => {
+    const name = [product.name, product.model, product.brand].filter(Boolean).join(' ');
+    const productCodes = name.toLowerCase().match(/\b[a-z]{1,6}\d{2,}[a-z0-9]*\b/g) || [];
+    const sharedCode = productCodes.some(code => sourceCodes.has(code));
+    return { product, score: tokenSimilarity(sourceName, name), sharedCode };
+  }).filter(candidate => candidate.sharedCode || candidate.score >= 0.5)
+    .sort((a, b) => Number(b.sharedCode) - Number(a.sharedCode) || b.score - a.score);
+  const first = ranked[0];
+  const second = ranked[1];
+  if (!first || (second && first.sharedCode === second.sharedCode && first.score - second.score < 0.15)) return null;
+  return { product: first.product, confidence: first.sharedCode ? 'unique-code-and-cost' : 'unique-name-and-cost' };
+};
+
 export const suggestHistoricalBillProductMappings = (bill, inventory = []) => {
   const lines = bill?.lines || [];
   const candidatesByLine = lines.map(line => {
@@ -38,12 +65,13 @@ export const suggestHistoricalBillProductMappings = (bill, inventory = []) => {
     const second = costCandidates[1];
     const exactName = first && tokenSimilarity(line.productName, first.name) === 1;
     const uniqueCostName = first && first.score >= 0.5 && (!second || first.score - second.score >= 0.15);
-    const suggestedProductId = exactName || uniqueCostName ? first.productId : '';
+    const safeMatch = findHistoricalBillProductMatch(line, inventory);
+    const suggestedProductId = safeMatch?.product.id || (exactName || uniqueCostName ? first.productId : '');
     return {
       lineId: line.lineId,
       suggestions: ranked.slice(0, 5),
       suggestedProductId,
-      confidence: exactName ? 'exact-name-and-cost' : uniqueCostName ? 'unique-name-and-cost' : 'review-required'
+      confidence: exactName ? 'exact-name-and-cost' : safeMatch?.confidence === 'unique-code-and-cost' ? 'unique-code-and-cost' : safeMatch?.confidence === 'unique-name-and-cost' ? 'unique-name-and-cost' : uniqueCostName ? 'unique-name-and-cost' : 'review-required'
     };
   });
 
@@ -131,4 +159,34 @@ export const mapHistoricalSupplierBillLines = ({ inventory = [], suppliers = [],
     })
   });
   return { inventory: nextInventory, suppliers: nextSuppliers, mappedCount: mappedLines.length };
+};
+
+/** Safely reconcile legacy supplier references when their old product IDs are
+ * missing. Only unique name/code + exact-cost matches are attached, and the
+ * mapping helper preserves the old ID without changing stock or transactions. */
+export const autoMapHistoricalSupplierBillLines = ({ inventory = [], suppliers = [] } = {}) => {
+  let nextInventory = inventory;
+  let nextSuppliers = suppliers;
+  let mappedCount = 0;
+  (suppliers || []).forEach(supplier => (supplier.purchaseBills || []).forEach(bill => {
+    const lines = bill.lines || [];
+    if (!lines.length) return;
+    const choices = {};
+    lines.forEach(line => {
+      const currentIdExists = inventory.some(product => String(product.id) === String(line.productId));
+      if (currentIdExists) return;
+      const match = findHistoricalBillProductMatch(line, inventory);
+      if (match && match.confidence !== 'existing-id') choices[line.lineId] = String(match.product.id);
+    });
+    if (!Object.keys(choices).length) return;
+    try {
+      const result = mapHistoricalSupplierBillLines({ inventory: nextInventory, suppliers: nextSuppliers, supplierId: supplier.id, billId: bill.id, productByLineId: choices });
+      nextInventory = result.inventory;
+      nextSuppliers = result.suppliers;
+      mappedCount += result.mappedCount;
+    } catch {
+      // Leave this bill unchanged if its supplier or product changed mid-load.
+    }
+  }));
+  return { inventory: nextInventory, suppliers: nextSuppliers, mappedCount };
 };
