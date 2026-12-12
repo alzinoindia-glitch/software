@@ -22,7 +22,7 @@ import { applySupplierPayment } from '../utils/supplierPayments';
 import { applySupplierBillInventoryUpdate, getSupplierBillBalancePayable, getSupplierBillFinancialFields } from '../utils/supplierBillMode';
 import { normalizeSupplierInvoiceNumber } from '../utils/supplierInvoiceNumber';
 import { findMatchingInventoryVariant } from '../utils/inventoryVariantMatch';
-import { parseSupplierOcrRows, parseSupplierPdfPages, supplierPdfOcrResultToItems } from '../utils/supplierPdfParser';
+import { parseSupplierOcrInvoiceTable, parseSupplierPdfPages, supplierPdfOcrResultToItems } from '../utils/supplierPdfParser';
 import { getSupplierLineIdentifiers, normalizeSupplierLineIdentifiers, parseSupplierIdentifierList, validateSupplierLineIdentifiers } from '../utils/supplierIdentifiers';
 import { findDuplicateSupplier, normalizeSupplierName, normalizeSupplierPhone, validateSupplierDetails } from '../utils/supplierIdentity';
 import { autoMapHistoricalSupplierBillLines, findHistoricalBillProductMatch, mapHistoricalSupplierBillLines, suggestHistoricalBillProductMappings } from '../utils/supplierHistoryMapping';
@@ -109,7 +109,8 @@ const readScannedSupplierPdf = async (pdf, onProgress) => {
         }
       }
     });
-    await worker.setParameters({ tessedit_pageseg_mode: '6' });
+    // Keep printed invoice columns distinct; PSM 6 merges cells from this scan.
+    await worker.setParameters({ tessedit_pageseg_mode: '4' });
     const pages = [];
     for (let index = 1; index <= pdf.numPages; index++) {
       onProgress(`Scanning bill page ${index} of ${pdf.numPages}…`);
@@ -123,7 +124,41 @@ const readScannedSupplierPdf = async (pdf, onProgress) => {
       if (!context) throw new Error('Could not prepare a page for OCR on this device.');
       await page.render({ canvasContext: context, viewport }).promise;
       const { data } = await worker.recognize(canvas, {}, { text: true, blocks: true });
-      pages.push(supplierPdfOcrResultToItems(data, viewport, scale));
+      const items = supplierPdfOcrResultToItems(data, viewport, scale);
+      // Read the narrow Qty column separately with a numeric whitelist. This
+      // reliably recovers digits that whole-page OCR mistakes for letters.
+      const cropLeft = Math.round(viewport.width * 0.529);
+      const cropTop = Math.round(viewport.height * 0.205);
+      const cropSourceWidth = Math.round(viewport.width * 0.093);
+      const cropSourceHeight = Math.min(Math.round(viewport.height * 0.724), canvas.height - cropTop);
+      if (cropSourceHeight > 0) {
+        const cropScale = 2;
+        const quantityCanvas = document.createElement('canvas');
+        quantityCanvas.width = cropSourceWidth * cropScale;
+        quantityCanvas.height = cropSourceHeight * cropScale;
+        quantityCanvas.getContext('2d').drawImage(canvas, cropLeft, cropTop, cropSourceWidth, cropSourceHeight,
+          0, 0, quantityCanvas.width, quantityCanvas.height);
+        await worker.setParameters({ tessedit_pageseg_mode: '6', tessedit_char_whitelist: '0123456789' });
+        const { data: quantityData } = await worker.recognize(quantityCanvas, {}, { text: true, blocks: true });
+        const quantityLines = (quantityData.blocks || []).flatMap(block => block.paragraphs || [])
+          .flatMap(paragraph => paragraph.lines || []);
+        for (const line of quantityLines) {
+          const baseline = Number(line.baseline?.y0);
+          if (!Number.isFinite(baseline)) continue;
+          for (const word of line.words || []) {
+            const value = String(word.text || '').trim();
+            if (!/^\d{1,3}$/.test(value)) continue;
+            const originalX = cropLeft + Number(word.bbox?.x0 || 0) / cropScale;
+            const originalY = cropTop + baseline / cropScale;
+            items.push({ str: value, transform: [1, 0, 0, 1, originalX / scale, (viewport.height - originalY) / scale], isOcrWord: true });
+          }
+        }
+        quantityCanvas.width = 0;
+        quantityCanvas.height = 0;
+        await worker.setParameters({ tessedit_pageseg_mode: '4', tessedit_char_whitelist: '' });
+      }
+      pages.push(items);
+
       canvas.width = 0;
       canvas.height = 0;
     }
@@ -406,10 +441,12 @@ export default function ExpenseSupplier({
           setInwardImportStatus('Product table not found. Starting on-device text recognition…');
           recognizedPages = await readScannedSupplierPdf(pdf, setInwardImportStatus);
           parsed = parseSupplierPdfPages(recognizedPages);
-          if (!parsed.lines.length) {
-            const recoveredLines = parseSupplierOcrRows(recognizedPages);
-            if (recoveredLines.length) parsed = { ...parsed, lines: recoveredLines };
-          }
+          const tableLines = parseSupplierOcrInvoiceTable(recognizedPages);
+          // Generic OCR fallback can turn addresses, tax columns and dates
+          // into stock rows. If the invoice's table cannot be anchored, fail
+          // closed and ask the admin to enter/review it instead.
+          parsed = { ...parsed, lines: tableLines };
+        }
         }
         if (parsed.supplier) {
           const detectedSupplier = parsed.supplier;
