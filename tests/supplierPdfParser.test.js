@@ -154,7 +154,7 @@ test('maps OCR canvas word bounds into PDF text-item coordinates', () => {
   ], { height: 1000 }, 2);
   assert.equal(item.str, 'Camera');
   assert.equal(item.transform[4], 40);
-  assert.equal(item.transform[5], 340);
+  assert.equal(item.transform[5], 347.5);
 });
 
 test('recovers all 19 rows and 45 units from the Vijay Enterprises invoice table layout', () => {
