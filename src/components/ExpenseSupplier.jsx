@@ -22,7 +22,7 @@ import { applySupplierPayment } from '../utils/supplierPayments';
 import { applySupplierBillInventoryUpdate, getSupplierBillBalancePayable, getSupplierBillFinancialFields } from '../utils/supplierBillMode';
 import { normalizeSupplierInvoiceNumber } from '../utils/supplierInvoiceNumber';
 import { findMatchingInventoryVariant } from '../utils/inventoryVariantMatch';
-import { parseSupplierOcrRows, parseSupplierPdfPages, supplierPdfOcrWordsToItems } from '../utils/supplierPdfParser';
+import { parseSupplierOcrRows, parseSupplierPdfPages, supplierPdfOcrResultToItems } from '../utils/supplierPdfParser';
 import { getSupplierLineIdentifiers, normalizeSupplierLineIdentifiers, parseSupplierIdentifierList, validateSupplierLineIdentifiers } from '../utils/supplierIdentifiers';
 import { findDuplicateSupplier, normalizeSupplierName, normalizeSupplierPhone, validateSupplierDetails } from '../utils/supplierIdentity';
 import { autoMapHistoricalSupplierBillLines, findHistoricalBillProductMatch, mapHistoricalSupplierBillLines, suggestHistoricalBillProductMappings } from '../utils/supplierHistoryMapping';
@@ -122,8 +122,8 @@ const readScannedSupplierPdf = async (pdf, onProgress) => {
       const context = canvas.getContext('2d', { willReadFrequently: true });
       if (!context) throw new Error('Could not prepare a page for OCR on this device.');
       await page.render({ canvasContext: context, viewport }).promise;
-      const { data } = await worker.recognize(canvas);
-      pages.push(supplierPdfOcrWordsToItems(data.words, viewport, scale, data.lines));
+      const { data } = await worker.recognize(canvas, {}, { text: true, blocks: true });
+      pages.push(supplierPdfOcrResultToItems(data, viewport, scale));
       canvas.width = 0;
       canvas.height = 0;
     }

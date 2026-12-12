@@ -373,3 +373,15 @@ export function supplierPdfOcrWordsToItems(words, viewport, scale = 1, lines = [
     };
   }).filter(Boolean);
 }
+
+
+// Tesseract.js v7 returns recognized words under blocks/paragraphs/lines
+// when block output is requested. Accept that shape and the legacy top-level shape.
+export function supplierPdfOcrResultToItems(data, viewport, scale = 1) {
+  const nestedLines = (data?.blocks || []).flatMap(block => block.paragraphs || [])
+    .flatMap(paragraph => paragraph.lines || []);
+  const lines = Array.isArray(data?.lines) && data.lines.length ? data.lines : nestedLines;
+  const nestedWords = lines.flatMap(line => line.words || []);
+  const words = Array.isArray(data?.words) && data.words.length ? data.words : nestedWords;
+  return supplierPdfOcrWordsToItems(words, viewport, scale, lines);
+}

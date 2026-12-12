@@ -1,8 +1,24 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseSupplierOcrRows, parseSupplierPdfItems, parseSupplierPdfPages, supplierPdfOcrWordsToItems } from '../src/utils/supplierPdfParser.js';
+import { parseSupplierOcrRows, parseSupplierPdfItems, parseSupplierPdfPages, supplierPdfOcrResultToItems, supplierPdfOcrWordsToItems } from '../src/utils/supplierPdfParser.js';
 
 const textItem = (str, x, y) => ({ str, transform: [1, 0, 0, 1, x, y] });
+
+test('reads Tesseract.js v7 nested blocks when converting scanned PDF OCR output', () => {
+  const line = (entries, baseline) => ({
+    baseline: { y0: baseline },
+    words: entries.map(([text, x]) => ({ text, bbox: { x0: x, y0: baseline - 8, x1: x + 45, y1: baseline + 8 } }))
+  });
+  const result = supplierPdfOcrResultToItems({ blocks: [{ paragraphs: [{ lines: [
+    line([['Description', 100], ['Qty', 700], ['Rate', 800], ['Amount', 1050]], 900),
+    line([['Butterfly', 100], ['Mixer', 200], ['2', 700], ['1,705.00', 800], ['3,410.00', 1050]], 700)
+  ] }] }] }, { height: 1000 }, 1);
+  const parsed = parseSupplierOcrRows([result]);
+  assert.equal(parsed.length, 1);
+  assert.equal(parsed[0].name, 'Butterfly Mixer');
+  assert.equal(parsed[0].quantity, 2);
+  assert.equal(parsed[0].unitCost, 1705);
+});
 
 test('extracts product rows from a variable supplier table with wrapped descriptions', () => {
   const items = [
