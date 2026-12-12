@@ -26,8 +26,10 @@ import { parseSupplierOcrRows, parseSupplierPdfPages, supplierPdfOcrWordsToItems
 import { getSupplierLineIdentifiers, normalizeSupplierLineIdentifiers, parseSupplierIdentifierList, validateSupplierLineIdentifiers } from '../utils/supplierIdentifiers';
 import { findDuplicateSupplier, normalizeSupplierName, normalizeSupplierPhone, validateSupplierDetails } from '../utils/supplierIdentity';
 import { autoMapHistoricalSupplierBillLines, findHistoricalBillProductMatch, mapHistoricalSupplierBillLines, suggestHistoricalBillProductMappings } from '../utils/supplierHistoryMapping';
+import { compressImageFile, saveProductImage } from '../utils/productImageStore';
+import { buildProductScanUrl } from '../utils/productTerms';
 
-const newInwardLine = () => ({ id: `LINE-${Date.now()}-${Math.random()}`, productId: '', quantity: '1', unitCost: '', unitCostIncludesGst: null, sellPrice: '', sellPriceIncludesGst: true, billGstRate: null, isNewProduct: false, newProductName: '', newProductCategory: '', newProductCategoryCustom: '', newProductBrand: '', newProductHsn: '', newProductMrp: '', newProductGstRate: '', identifiers: [], imei1Values: [], imei2Values: [] });
+const newInwardLine = () => ({ id: `LINE-${Date.now()}-${Math.random()}`, productId: '', quantity: '1', unitCost: '', unitCostIncludesGst: null, sellPrice: '', sellPriceIncludesGst: true, billGstRate: null, isNewProduct: false, newProductName: '', newProductCategory: '', newProductCategoryCustom: '', newProductBrand: '', newProductHsn: '', newProductMrp: '', newProductGstRate: '', newProductImage: '', newProductImageError: '', identifiers: [], imei1Values: [], imei2Values: [] });
 const getSupplierDraftCategory = line => line?.newProductCategory === '__add_custom__'
   ? String(line?.newProductCategoryCustom || '').trim()
   : String(line?.newProductCategory || '').trim();
@@ -770,9 +772,20 @@ export default function ExpenseSupplier({
         serialNumbers: imeiTracked ? [] : identifiers,
         barcodes: units.map(unit => unit.barcode),
         barcode: units[0]?.barcode || '',
+        codeFormat: 'both',
+        qrValue: buildProductScanUrl({ id: line.product.id, barcode: units[0]?.barcode || '' }, '', { addToCart: true }),
+        images: line.newProductImage ? { front: true, back: false, v: Date.now() } : null,
         supplierPurchases: [{ supplierId: selectedSupplierId, supplierName: supplier?.name || '', billId, invoiceNumber, date: inwardDate, recordedAt: new Date().toISOString(), quantity: line.quantity, unitCost: purchaseCost.gross, unitCostEntered: line.unitCost, unitCostIncludesGst: Boolean(line.unitCostIncludesGst), gstRate: productGstRate(line.product) }]
       };
     });
+    try {
+      await Promise.all(validLines
+        .filter(line => !recordHistoryOnly && line.isNewProduct && line.newProductImage)
+        .map(line => saveProductImage(line.product.id, 'front', line.newProductImage)));
+    } catch (error) {
+      alert(`Could not save product photo. No bill or inventory changes were saved. ${error.message || ''}`);
+      return;
+    }
     setInventory(prev => applySupplierBillInventoryUpdate(prev, recordHistoryOnly, currentInventory => [...newInventoryProducts, ...currentInventory.map(item => {
       const oldLines = existingBill ? (existingBill.lines?.length ? existingBill.lines : [{ productId: existingBill.productId, quantity: existingBill.quantity, unitCost: existingBill.unitCost, identifiers: [] }]) : [];
       const previousQty = oldLines.filter(line => String(line.productId) === String(item.id)).reduce((sum, line) => sum + Number(line.quantity || 0), 0);
@@ -823,7 +836,9 @@ export default function ExpenseSupplier({
           gstRate: latestReceived.gstRate,
           isGst: Number(latestReceived.gstRate) > 0,
           ...(latestReceived.hsn ? { hsn: latestReceived.hsn } : {}),
-          ...(latestReceived.sellPrice > 0 ? { sellPrice: latestReceived.sellPrice, sellPriceIncludesGst: latestReceived.sellPriceIncludesGst } : {})
+          ...(latestReceived.sellPrice > 0 ? { sellPrice: latestReceived.sellPrice, sellPriceIncludesGst: latestReceived.sellPriceIncludesGst } : {}),
+          codeFormat: 'both',
+          qrValue: buildProductScanUrl({ id: item.id, barcode: item.barcode && !oldUnitBarcodes.includes(item.barcode) ? item.barcode : (addedUnits[0]?.barcode || '') }, '', { addToCart: true })
         } : {}),
         ...(addedQty ? { supplierId: selectedSupplierId, supplierName: supplier?.name || '' } : {}),
         imeis: imeiTracked ? [...(item.imeis || []).filter(value => !oldIdentifiers.includes(value)), ...appendedIdentifiers] : (item.imeis || []),
@@ -1433,13 +1448,6 @@ export default function ExpenseSupplier({
                 <small style={{ display: 'block', marginTop: 7, color: 'var(--text-secondary)' }}>*Sales and bill stock are shown only when saved records identify the invoice. “Not traced” means the source records don’t identify it reliably.</small>
                 {selectedSupplierBillDetail.attachment && <button type="button" className="btn-outline" onClick={() => handleOpenSupplierBill(selectedSupplierBillDetail.attachment)} style={{ marginTop: 8 }}><FileCheck size={14} /> View source bill</button>}
               </section>}
-              {selectedSupplierUnbilledPurchases.length > 0 && <div style={{ marginTop: 10, padding: 10, border: '1px solid var(--border-color)', borderRadius: 10 }}>
-                <strong style={{ fontSize: '0.82rem' }}>Older stock purchases without an invoice ({selectedSupplierUnbilledPurchases.length})</strong>
-                <div style={{ overflowX: 'auto', marginTop: 6 }}><table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.78rem', minWidth: 460 }}>
-                  <thead><tr style={{ textAlign: 'left', color: 'var(--text-secondary)', borderBottom: '1px solid var(--border-color)' }}><th style={{ padding: 7 }}>Date</th><th style={{ padding: 7 }}>Invoice ref</th><th style={{ padding: 7 }}>Product</th><th style={{ padding: 7 }}>Qty</th><th style={{ padding: 7 }}>Recorded unit cost</th></tr></thead>
-                  <tbody>{[...selectedSupplierUnbilledPurchases].sort((a, b) => String(b.date || '').localeCompare(String(a.date || ''))).map((purchase, index) => <tr key={`${purchase.supplierId}-${purchase.productName}-${purchase.date}-${index}`} style={{ borderBottom: '1px solid var(--border-color)' }}><td style={{ padding: 7 }}>{purchase.date || '—'}</td><td style={{ padding: 7 }}>{purchase.invoiceNumber || '—'}</td><td style={{ padding: 7 }}>{purchase.productName}</td><td style={{ padding: 7 }}>{purchase.quantity || '—'}</td><td style={{ padding: 7 }}>{purchase.unitCost == null ? '—' : `₹${Number(purchase.unitCost).toLocaleString('en-IN')}`}</td></tr>)}</tbody>
-                </table></div>
-              </div>}
             </section>}
 
             {supplierProfileTab === 'payments' && <section role="tabpanel" style={{ marginTop: 16 }}>
@@ -1768,6 +1776,24 @@ export default function ExpenseSupplier({
                         <input className="input-field" value={line.newProductBrand} onChange={event => updateInwardLine(line.id, { newProductBrand: event.target.value })} placeholder="Brand (optional)" aria-label={`New product ${index + 1} brand`} />
                         <input className="input-field" type="text" inputMode="numeric" maxLength={8} value={line.newProductHsn || ''} onChange={event => updateInwardLine(line.id, { newProductHsn: event.target.value.replace(/\D/g, '').slice(0, 8) })} placeholder="HSN code (optional)" aria-label={`New product ${index + 1} HSN code`} />
                         <select className="input-field" value={line.newProductGstRate} onChange={event => updateInwardLine(line.id, { newProductGstRate: event.target.value })} aria-label={`New product ${index + 1} GST rate`} required><option value="">Choose GST rate *</option><option value="0">Non-GST</option><option value="5">5% GST</option><option value="12">12% GST</option><option value="18">18% GST</option><option value="28">28% GST</option></select>
+                        <div style={{ gridColumn: '1 / -1', display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                          <label style={{ fontSize: '0.68rem', fontWeight: 600 }}>Product photo · optional
+                            <input type="file" accept="image/*" capture="environment" aria-label={`Optional photo for new product ${index + 1}`} style={{ display: 'block', maxWidth: '100%', marginTop: 3, fontSize: '0.68rem' }} onChange={async event => {
+                              const file = event.target.files?.[0];
+                              if (!file) return;
+                              try {
+                                const image = await compressImageFile(file);
+                                updateInwardLine(line.id, { newProductImage: image, newProductImageError: '' });
+                              } catch (error) {
+                                updateInwardLine(line.id, { newProductImageError: error.message || 'Could not read this photo.' });
+                              } finally {
+                                event.target.value = '';
+                              }
+                            }} />
+                          </label>
+                          {line.newProductImage && <><img src={line.newProductImage} alt={`New product ${index + 1} preview`} style={{ width: 42, height: 42, objectFit: 'cover', borderRadius: 6, border: '1px solid var(--border-color)' }} /><button type="button" className="btn-outline" onClick={() => updateInwardLine(line.id, { newProductImage: '' })} style={{ padding: '0.25rem 0.4rem', fontSize: '0.65rem' }}>Remove photo</button></>}
+                          {line.newProductImageError && <span role="alert" style={{ color: 'var(--status-red)', fontSize: '0.68rem' }}>{line.newProductImageError}</span>}
+                        </div>
                         <SupplierIdentifierSlots line={line} index={index} category={getSupplierDraftCategory(line)} updateInwardLine={updateInwardLine} />
                       </div>}
                       {line.productId && !line.isNewProduct && (() => {
