@@ -1,5 +1,6 @@
 import { getLocalDateString } from '../utils/dateUtils';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { 
   Receipt, 
   Truck, 
@@ -1425,7 +1426,7 @@ export default function ExpenseSupplier({
               </div>}
             </section>}
 
-            {selectedSupplierBillDetail && <div className="drawer-overlay" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) setSelectedSupplierBillDetail(null); }} style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1rem', zIndex: 2600 }}>
+            {selectedSupplierBillDetail && createPortal(<div className="drawer-overlay" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) setSelectedSupplierBillDetail(null); }} style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1rem', zIndex: 2600 }}>
               <section role="dialog" aria-modal="true" aria-labelledby="supplier-invoice-detail-title" onMouseDown={event => event.stopPropagation()} className="illoca-card animate-fade-in" style={{ width: 'min(760px, 100%)', maxHeight: '86vh', overflowY: 'auto', padding: '1rem', background: 'var(--surface-primary)' }}>
                 <header style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12, marginBottom: 12, borderBottom: '1px solid var(--border-color)', paddingBottom: 10 }}>
                   <div><h3 id="supplier-invoice-detail-title" style={{ margin: 0 }}>{selectedSupplierBillDetail.invoiceNumber || 'Supplier invoice'}</h3><small style={{ color: 'var(--text-secondary)' }}>{selectedSupplier.name} · {selectedSupplierBillDetail.date || 'Date unavailable'}</small></div>
@@ -1445,7 +1446,7 @@ export default function ExpenseSupplier({
                 <small style={{ display: 'block', marginTop: 8, color: 'var(--text-secondary)' }}>*Sales and leftover stock are shown for this invoice only when saved records identify that bill. “Not traced” means the source records don’t identify it reliably.</small>
                 {selectedSupplierBillDetail.attachment && <button type="button" className="btn-outline" onClick={() => handleOpenSupplierBill(selectedSupplierBillDetail.attachment)} style={{ marginTop: 10 }}><FileCheck size={14} /> View source bill</button>}
               </section>
-            </div>}
+            </div>, document.body)}
 
             {supplierProfileTab === 'payments' && <section style={{ marginTop: 16 }}>
               <h3 style={{ margin: '0 0 8px', fontSize: '0.98rem' }}>Supplier payment history</h3>
