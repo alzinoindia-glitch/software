@@ -1,6 +1,23 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { applyPaymentToInvoice } from '../src/utils/invoicePayments.js';
+import { applyPaymentToInvoice, getInvoiceSettlement } from '../src/utils/invoicePayments.js';
+
+test('EMI funded balance is not recorded as customer Khata', () => {
+  assert.deepEqual(getInvoiceSettlement({ total: 10000, paid: 2000, financed: true }), {
+    paidAmount: 2000,
+    balanceDue: 0,
+    paymentStatus: 'EMI_SANCTIONED'
+  });
+});
+
+test('split GST bills retain partial and unpaid customer balances', () => {
+  assert.deepEqual(getInvoiceSettlement({ total: 6000, paid: 2500 }), {
+    paidAmount: 2500,
+    balanceDue: 3500,
+    paymentStatus: 'PARTIAL'
+  });
+  assert.equal(getInvoiceSettlement({ total: 6000, paid: 0 }).paymentStatus, 'KHATA_DUE');
+});
 
 test('partial Khata payment reduces due and keeps a payment record', () => {
   const invoice = { invoiceNo: 'ALZ-SRV-1', grandTotal: 1000, paidAmount: 0, balanceDue: 1000, paymentStatus: 'KHATA_DUE' };
