@@ -1695,7 +1695,7 @@ export default function ExpenseSupplier({
               <div style={{ marginTop: -8, fontSize: '0.7rem', color: 'var(--text-secondary)' }}>Choose an inventory item or create a new unpublished product. Add IMEIs or serial numbers when the invoice includes them; otherwise leave them blank and add them later from inventory.</div>
               <div className="supplier-inward-items-list" style={{ display: 'flex', flexDirection: 'column', gap: '0.65rem', maxHeight: '48vh', overflowY: 'auto' }}>
                 {inwardItems.map((line, index) => (
-                  <div key={line.id} className="illoca-card supplier-inward-line" style={{ padding: '0.7rem', display: 'grid', gridTemplateColumns: 'minmax(280px, 2fr) minmax(90px, 0.6fr) minmax(180px, 1.1fr) minmax(160px, 0.9fr) auto', gap: '0.5rem', alignItems: 'end' }}>
+                  <div key={line.id} className="illoca-card supplier-inward-line" style={{ padding: '0.7rem', display: 'grid', gridTemplateColumns: 'minmax(280px, 2fr) minmax(90px, 0.6fr) minmax(180px, 1.1fr) minmax(160px, 0.9fr) auto', gap: '0.5rem', alignItems: 'start' }}>
                     <div style={{ position: 'relative', minWidth: 0 }}>
                       <label style={{ fontSize: '0.7rem', fontWeight: 600 }}>{line.isNewProduct && line.importedName ? `Product name ${index + 1} *` : `Search inventory product ${index + 1} *`}</label>
                       {(() => {
