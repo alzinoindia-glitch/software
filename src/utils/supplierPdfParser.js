@@ -11,12 +11,14 @@ const isNumberCell = value => /^\s*(?:₹\s*)?[\d,]+(?:\.\d+)?\s*(?:(?:pcs?|unit
 const groupByBaseline = items => {
   const groups = [];
   [...items].filter(item => textOf(item)).sort((a, b) => yOf(b) - yOf(a)).forEach(item => {
-    let group = groups.find(row => Math.abs(row.y - yOf(item)) <= 2.5);
+    const tolerance = item.isOcrWord ? 9.5 : 2.5;
+    let group = groups.find(row => Math.abs(row.y - yOf(item)) <= (row.isOcrWord || item.isOcrWord ? 9.5 : tolerance));
     if (!group) {
-      group = { y: yOf(item), items: [] };
+      group = { y: yOf(item), items: [], isOcrWord: Boolean(item.isOcrWord) };
       groups.push(group);
     }
     group.items.push(item);
+    group.isOcrWord ||= Boolean(item.isOcrWord);
   });
   return groups.map(group => ({ ...group, items: group.items.sort((a, b) => xOf(a) - xOf(b)) }))
     .sort((a, b) => b.y - a.y);
@@ -117,17 +119,25 @@ export function parseSupplierPdfItems(items, inheritedColumns = null) {
       const quantity = findNumeric(row.items, quantityColumn);
       const description = row.items.some(item => inColumn(item, descriptionColumn) && headerKind(textOf(item)) !== 'description' && /[a-zA-Z]{2,}/.test(textOf(item)));
       const hasPrice = findNumeric(row.items, rateColumn) > 0 || findNumeric(row.items, amountColumn) > 0;
-      return { ...row, quantity, valid: quantity > 0 && description && hasPrice };
+      // Wrapped OCR descriptions may not share a baseline with centered numeric cells.
+      return { ...row, quantity, valid: quantity > 0 && (description || row.isOcrWord) && hasPrice };
     }).filter(row => row.valid).sort((a, b) => b.y - a.y);
 
   const rows = anchors.map((anchor, index) => {
+    const previousAnchor = anchors[index - 1];
     const nextAnchor = anchors[index + 1];
-    const bottom = nextAnchor ? nextAnchor.y + 2 : dataBottom - 1;
-    const labelBoundary = baselines.filter(row => row.y < anchor.y - 2 && row.y > bottom
+    // OCR row anchors can be vertically centered while descriptions wrap around them.
+    const top = anchor.isOcrWord
+      ? (previousAnchor ? (previousAnchor.y + anchor.y) / 2 : header.y - 2)
+      : anchor.y + 2.1;
+    const bottom = anchor.isOcrWord
+      ? (nextAnchor ? (anchor.y + nextAnchor.y) / 2 : dataBottom - 1)
+      : (nextAnchor ? nextAnchor.y + 2 : dataBottom - 1);
+    const labelBoundary = baselines.filter(row => row.y < top && row.y > bottom
       && row.items.some(item => /\b(cgst|sgst|igst|cess)\s*(?:output|input)?\b|sub\s*total|grand\s*total|amount\s*due|round\s*off|^total$/i.test(textOf(item))))
       .map(row => row.y).sort((a, b) => b - a)[0];
     const cellBottom = labelBoundary == null ? bottom : Math.max(bottom, labelBoundary + 2);
-    const cell = safeItems.filter(item => yOf(item) <= anchor.y + 2 && yOf(item) > cellBottom);
+    const cell = safeItems.filter(item => yOf(item) < top && yOf(item) > cellBottom);
     const descriptionMax = hsnColumn ? hsnColumn.min : quantityColumn?.min;
     const name = cell.filter(item => descriptionColumn && xOf(item) >= descriptionColumn.min && xOf(item) < descriptionMax
       && !inColumn(item, gstColumn)
@@ -143,7 +153,11 @@ export function parseSupplierPdfItems(items, inheritedColumns = null) {
     const gstSource = gstColumnText || taxText;
     const gstRates = [...gstSource.matchAll(/(\d+(?:\.\d+)?)\s*%/g)].map(match => Number(match[1]));
     const gstRate = gstRates.length ? gstRates.reduce((sum, value) => sum + value, 0) : null;
-    const unitCostIncludesGst = inclusiveRateHeader ? true : includesGst;
+    const rateTimesQuantityMatchesAmount = rate > 0 && amount > 0 && anchor.quantity > 0
+      && Math.abs(rate * anchor.quantity - amount) <= Math.max(2, amount * 0.005);
+    const unitCostIncludesGst = inclusiveRateHeader
+      ? true
+      : includesGst ?? (gstRate && rateTimesQuantityMatchesAmount ? true : null);
     const gstAmountPerUnit = gstRate && unitCost > 0 && unitCostIncludesGst !== null
       ? Math.round((unitCostIncludesGst ? unitCost * gstRate / (100 + gstRate) : unitCost * gstRate / 100) * 100) / 100
       : null;
@@ -224,30 +238,50 @@ export function parseSupplierOcrRows(pages) {
     for (const row of rows) {
       const rowText = row.items.map(textOf).join(' ').replace(/\s+/g, ' ').trim();
       if (!rowText || nonProductRow.test(rowText)) continue;
-      const words = row.items.filter(item => /[a-z]{2,}/i.test(textOf(item)) && !/^nos?\.?$/i.test(textOf(item)));
+      const words = row.items.filter(item => (/[a-z]{2,}/i.test(textOf(item)) || /\d+[a-z]|[a-z]+\d/i.test(textOf(item))) && !/^nos?\.?$/i.test(textOf(item)));
       const numbers = row.items.flatMap(item => numberTokens(textOf(item)).map(token => ({ ...token, x: xOf(item) })));
       if (!words.length || numbers.length < 2) continue;
 
       // Invoice item rows usually contain a small integer quantity followed by
       // one or more monetary values. HSN-like 6–10 digit tokens are not qtys.
-      const lastDescriptionX = Math.max(...words.map(item => xOf(item)));
+      // Quantity units commonly follow the number ("2 PCS", "1 NO'S").
+      // They are text, but must not push the description boundary past Qty.
+      const quantityUnitWord = /^(?:pc|pcs|piece|pieces|no|nos|unit|units|set|sets|pair|pairs|box|boxes|pkt|pack|packs|mtr|meter|meters|kg|gm|gms|ltr|litre|litres)$/i;
+      const descriptionWords = words.filter(item => !quantityUnitWord.test(textOf(item).replace(/[.'’]/g, '')));
+      const lastDescriptionX = Math.max(...descriptionWords.map(item => xOf(item)));
       const quantityToken = numbers.find(token => token.x > lastDescriptionX && Number.isInteger(token.value) && token.value >= 1 && token.value <= 999 && String(Math.trunc(token.value)).length <= 3);
       const moneyTokens = numbers.filter(token => token !== quantityToken && token.value >= 10 && token.value < 100000000 && (!Number.isInteger(token.value) || String(Math.trunc(token.value)).length < 6));
       if (!quantityToken || !moneyTokens.length) continue;
 
-      const nameWords = row.items.filter(item => xOf(item) < quantityToken.x && /[\p{L}\p{N}]{2}/u.test(textOf(item))).map(textOf);
+      const firstDescriptionX = Math.min(...descriptionWords.map(item => xOf(item)));
+      const nameWords = row.items.filter(item => xOf(item) >= firstDescriptionX - 30 && xOf(item) < quantityToken.x
+        && /[\p{L}\p{N}]{2}/u.test(textOf(item)) && !/^\d{6,}$/.test(textOf(item))).map(textOf);
       const name = nameWords.join(' ').replace(/[^\p{L}\p{N}&+./()' -]/gu, ' ').replace(/\s+/g, ' ').trim();
       if (name.length < 3 || !/[a-z]{2,}/i.test(name)) continue;
-      const rightmostMoney = moneyTokens.sort((a, b) => a.x - b.x || a.index - b.index).at(-1);
+      const hsn = row.items.find(item => xOf(item) >= firstDescriptionX && xOf(item) < quantityToken.x && /^\d{6,10}$/.test(textOf(item)))?.str || '';
+      const orderedMoney = [...moneyTokens].sort((a, b) => a.x - b.x || a.index - b.index);
+      const lineTotal = orderedMoney.at(-1);
+      const printedUnitPrice = orderedMoney.find(token => token.x > quantityToken.x && token !== lineTotal);
+      const percentMatch = rowText.match(/\b(\d{1,2}(?:\.\d+)?)\s*%/);
+      const gstRate = percentMatch ? Number(percentMatch[1]) : null;
+      const priceMatchesLineTotal = Boolean(printedUnitPrice && lineTotal
+        && Math.abs(printedUnitPrice.value * quantityToken.value - lineTotal.value) <= Math.max(2, lineTotal.value * 0.005));
+      const unitCostIncludesGst = priceMatchesLineTotal && gstRate ? true : null;
+      const unitCost = priceMatchesLineTotal
+        ? printedUnitPrice.value
+        : Math.round((lineTotal.value / quantityToken.value) * 100) / 100;
       candidates.push({
         name,
-        hsn: '',
+        hsn,
         quantity: quantityToken.value,
-        // Use the rightmost amount as the invoice line total and derive unit
-        // cost. The admin can correct this if the bill's columns differ.
-        unitCost: Math.round((rightmostMoney.value / quantityToken.value) * 100) / 100,
-        gstRate: null,
-        unitCostIncludesGst: null,
+        // When the printed unit rate times Qty equals the final line amount,
+        // retain that rate. This handles bills that show included GST as a
+        // separate breakdown column alongside the gross line amount.
+        unitCost,
+        gstRate,
+        unitCostIncludesGst,
+        gstAmountPerUnit: gstRate && unitCostIncludesGst
+          ? Math.round((unitCost * gstRate / (100 + gstRate) + Number.EPSILON) * 100) / 100 : null,
         identifiers: [],
         imei1Values: [],
         imei2Values: [],
@@ -264,16 +298,19 @@ export function parseSupplierOcrRows(pages) {
   return results;
 }
 
-export function supplierPdfOcrWordsToItems(words, viewport, scale = 1) {
-  return (words || []).filter(word => String(word?.text || '').trim() && word?.bbox).map(word => {
+export function supplierPdfOcrWordsToItems(words, viewport, scale = 1, lines = []) {
+  const lineWords = (lines || []).flatMap(line => (line.words || []).map(word => ({ word, baseline: line.baseline?.y0 })));
+  const sourceWords = lineWords.length ? lineWords : (words || []).map(word => ({ word, baseline: null }));
+  return sourceWords.filter(({ word }) => String(word?.text || '').trim() && word?.bbox).map(({ word, baseline }) => {
     const x = Number(word.bbox.x0);
     const yTop = Number(word.bbox.y1);
     if (!Number.isFinite(x) || !Number.isFinite(yTop)) return null;
+    const rowY = baseline !== null && baseline !== undefined && Number.isFinite(Number(baseline))
+      ? Number(baseline) : (Number(word.bbox.y0) + yTop) / 2;
     return {
       str: String(word.text).trim(),
-      // Tesseract uses rendered canvas coordinates (top-left origin). The PDF
-      // table parser groups text by PDF baselines (bottom-left origin).
-      transform: [0, 0, 0, 0, x / scale, (Number(viewport.height) - yTop) / scale]
+      transform: [0, 0, 0, 0, x / scale, (Number(viewport.height) - rowY) / scale],
+      isOcrWord: true
     };
   }).filter(Boolean);
 }

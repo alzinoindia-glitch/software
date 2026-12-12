@@ -157,6 +157,77 @@ test('maps OCR canvas word bounds into PDF text-item coordinates', () => {
   assert.equal(item.transform[5], 340);
 });
 
+test('recovers all 19 rows and 45 units from the Vijay Enterprises invoice table layout', () => {
+  const sourceRows = [
+    ['PESTLE -4J 750W', '85094090', 2, 3667, '1,118.75 (18%)', 7334],
+    ['Preethi Galaxy 750W 3 jar', '85094090', 2, 3428, '1,045.83 (18%)', 6856],
+    ['Preethi Popular 750W 3 jar', '85094090', 2, 4042, '1,233.15 (18%)', 8084],
+    ['Preeethi ECO Plus 750W 4 jar', '85094090', 2, 4902, '1,495.53 (18%)', 9804],
+    ['Preethi TITAN', '85094090', 2, 4402, '1,342.98 (18%)', 8804],
+    ['Preethi Crown', '85094090', 4, 2340, '1,427.80 (18%)', 9360],
+    ['Butterfly DUO 2B GLASS TOP', '73211110', 4, 2720, '1,659.66 (18%)', 10880],
+    ['Butterfly DUO PLUS 2B GLASS TOP STOVE', '73211110', 4, 2888, '1,762.17 (18%)', 11552],
+    ['Preethi Majestic 1000W', '85094090', 2, 4450, '1,357.63 (18%)', 8900],
+    ['Triply Kadai Stainless steel lid 24cm', '732393', 2, 1705, '162.38 (5%)', 3410],
+    ['Triply Kadai Stainless steel lid 26cm', '732393', 2, 1930, '183.81 (5%)', 3860],
+    ['Triply Stainless Steel Kadai with lid 28cm', '732393', 2, 2151, '204.86 (5%)', 4302],
+    ['Super smooth Cast iron Double handle tawa 12 inch', '732393', 2, 1116, '106.29 (5%)', 2232],
+    ['Cast Iron Dosa Tawa Round 11 inch', '732393', 2, 8906, '848.19 (5%)', 17812],
+    ['Butterfly PESTLE -3J 750W', '85094010', 3, 3250, '1,487.29 (18%)', 9750],
+    ['Butterfly Flora 2.0Ltrs TtWG', '85094010', 2, 3500, '1,067.80 (18%)', 7000],
+    ['Butterfly Flora Plus 2.0Ltrs TtWG', '', 1, 3845, '586.53 (18%)', 3845],
+    ['RHINO D/B LPG STOVE', '73211110', 4, 2120, '1,293.56 (18%)', 8480],
+    ['Butterfly Rhino 500W', '85094010', 1, 2150, '327.97 (18%)', 2150]
+  ];
+  const ocrLines = sourceRows.map(([name, hsn, quantity, rate, gst, total], index) => {
+    const y = 2500 - index * 70;
+    const words = [
+      { text: String(index + 1), bbox: { x0: 24, y0: y - 15, x1: 35, y1: y + 15 } },
+      { text: name, bbox: { x0: 90, y0: y - 18, x1: 490, y1: y + 18 } },
+      ...(hsn ? [{ text: hsn, bbox: { x0: 510, y0: y - 15, x1: 590, y1: y + 15 } }] : []),
+      { text: String(quantity), bbox: { x0: 820, y0: y - 15, x1: 840, y1: y + 15 } },
+      { text: rate.toLocaleString('en-IN'), bbox: { x0: 900, y0: y - 15, x1: 980, y1: y + 15 } },
+      { text: `₹ ${gst}`, bbox: { x0: 1080, y0: y - 15, x1: 1220, y1: y + 15 } },
+      { text: `₹ ${total.toLocaleString('en-IN')}`, bbox: { x0: 1300, y0: y - 15, x1: 1380, y1: y + 15 } }
+    ];
+    return { words, baseline: { y0: y } };
+  });
+  const items = supplierPdfOcrWordsToItems([], { height: 4153 }, 3, ocrLines);
+  const recovered = parseSupplierOcrRows([items]);
+  assert.equal(recovered.length, 19);
+  assert.equal(recovered.reduce((sum, line) => sum + line.quantity, 0), 45);
+  assert.equal(recovered.reduce((sum, line) => sum + line.unitCost * line.quantity, 0), 144415);
+  assert.equal(recovered[0].gstRate, 18);
+  assert.equal(recovered[0].unitCostIncludesGst, true);
+  assert.equal(recovered[9].gstRate, 5);
+  assert.equal(recovered[9].hsn, '732393');
+});
+
+test('keeps wrapped OCR descriptions with the centered quantity and cost row', () => {
+  const line = (pdfY, entries) => ({
+    baseline: { y0: 1000 - pdfY },
+    words: entries.map(([text, x]) => ({ text, bbox: { x0: x, y0: 1000 - pdfY - 8, x1: x + 40, y1: 1000 - pdfY + 8 } }))
+  });
+  const ocrLines = [
+    line(900, [['Item Name', 100], ['Quantity', 700], ['Price/Unit', 800], ['GST', 900], ['Amount', 1050]]),
+    line(800, [['Triply Kadai with stainless steel lid', 100]]),
+    line(760, [['2', 700], ['1,705.00', 800], ['162.38 (5%)', 900], ['3,410.00', 1050]]),
+    line(740, [['24cm premium quality', 100]]),
+    line(680, [['Butterfly mixer grinder', 100]]),
+    line(640, [['1', 700], ['3,667.00', 800], ['559.38 (18%)', 900], ['3,667.00', 1050]]),
+    line(500, [['Total', 100], ['7,077.00', 1050]])
+  ];
+  const items = supplierPdfOcrWordsToItems([], { height: 1000 }, 1, ocrLines);
+  const parsed = parseSupplierPdfItems(items);
+  assert.equal(parsed.lines.length, 2);
+  assert.equal(parsed.lines[0].name, 'Triply Kadai with stainless steel lid 24cm premium quality');
+  assert.equal(parsed.lines[0].quantity, 2);
+  assert.equal(parsed.lines[0].unitCost, 1705);
+  assert.equal(parsed.lines[0].gstRate, 5);
+  assert.equal(parsed.lines[0].unitCostIncludesGst, true);
+  assert.equal(parsed.lines[1].name, 'Butterfly mixer grinder');
+});
+
 test('recovers product rows from OCR when an invoice table header is unreadable', () => {
   const ocrPage = [
     textItem('CROMPTON', 40, 680), textItem('CF', 110, 680), textItem('SEA', 135, 680), textItem('WIND', 165, 680),
