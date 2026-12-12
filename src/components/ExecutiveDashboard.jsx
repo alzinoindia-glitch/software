@@ -162,19 +162,16 @@ export default function ExecutiveDashboard({
     () => inventory.map(item => ({ ...item, computedAgingDays: getAgingDays(item) })),
     [inventory]
   );
-  const oldStockReminderDays = shopConfig.oldStockReminderMonths === 'custom'
-    ? (Number(shopConfig.oldStockReminderCustomMonths) || 1) * ({ days: 1, months: 30, years: 365 }[shopConfig.oldStockReminderCustomUnit] || 30)
-    : (Number(shopConfig.oldStockReminderMonths) === 12 ? 365 : (Number(shopConfig.oldStockReminderMonths) || 3) * 30);
-
   const agingStockItems = useMemo(() => {
     return agedInventory.filter(item => {
       if (!(Number(item.stock) > 0)) return false;
       if (agingFilter === '30') return item.computedAgingDays >= 30 && item.computedAgingDays < 60;
       if (agingFilter === '60') return item.computedAgingDays >= 60 && item.computedAgingDays < 90;
       if (agingFilter === '90') return item.computedAgingDays >= 90;
-      return item.computedAgingDays >= oldStockReminderDays;
+      // Match "All Slow" to the same 30+ day range used by the count pills.
+      return item.computedAgingDays >= 30;
     }).sort((a, b) => b.computedAgingDays - a.computedAgingDays);
-  }, [agedInventory, agingFilter, oldStockReminderDays]);
+  }, [agedInventory, agingFilter]);
 
   const inStockAged = agedInventory.filter(i => Number(i.stock) > 0);
   const deadStockCount90 = inStockAged.filter(i => i.computedAgingDays >= 90).length;
