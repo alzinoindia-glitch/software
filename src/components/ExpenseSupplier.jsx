@@ -1035,17 +1035,10 @@ export default function ExpenseSupplier({
   const selectedSupplierBills = selectedSupplier?.purchaseBills || [];
   const selectedSupplierRecordedBillIds = new Set(selectedSupplierBills.map(bill => String(bill.id)));
   const selectedSupplierRecordedInvoiceNumbers = new Set(selectedSupplierBills.map(bill => normalizeSupplierInvoiceNumber(bill.invoiceNumber)).filter(Boolean));
-  const selectedSupplierUnbilledPurchases = inventory.flatMap(product => (product.supplierPurchases || [])
-    .filter(purchase => String(purchase.supplierId || '') === String(selectedSupplier?.id || '')
-      && !(purchase.billId && selectedSupplierRecordedBillIds.has(String(purchase.billId)))
-      && !(purchase.invoiceNumber && selectedSupplierRecordedInvoiceNumbers.has(normalizeSupplierInvoiceNumber(purchase.invoiceNumber))))
-    .map(purchase => ({ ...purchase, productName: product.name })));
   const selectedSupplierSales = supplierSales.get(selectedSupplierProfileId) || { quantity: 0, products: new Map() };
   const selectedSupplierBillCount = countUniqueSupplierBills(selectedSupplierBills);
-  const selectedSupplierUnitsReceived = selectedSupplierBills.reduce((sum, bill) => sum + Number(bill.quantity || (bill.lines || []).reduce((quantity, line) => quantity + Number(line.quantity || 0), 0)), 0)
-    + selectedSupplierUnbilledPurchases.reduce((sum, purchase) => sum + Number(purchase.quantity || 0), 0);
-  const selectedSupplierPurchaseValue = selectedSupplierBills.reduce((sum, bill) => sum + Number(bill.totalAmount || 0), 0)
-    + selectedSupplierUnbilledPurchases.reduce((sum, purchase) => sum + Number(purchase.unitCost || 0) * Number(purchase.quantity || 0), 0);
+  const selectedSupplierUnitsReceived = selectedSupplierBills.reduce((sum, bill) => sum + Number(bill.quantity || (bill.lines || []).reduce((quantity, line) => quantity + Number(line.quantity || 0), 0)), 0);
+  const selectedSupplierPurchaseValue = selectedSupplierBills.reduce((sum, bill) => sum + Number(bill.totalAmount || 0), 0);
   const selectedSupplierBillsDue = selectedSupplierBills.reduce((sum, bill) => sum + Math.max(0, Number(bill.balanceDue ?? Number(bill.totalAmount || 0) - Number(bill.paidAmount || 0)) || 0), 0);
   const selectedSupplierOtherKhataDue = (selectedSupplier?.khataEntries || []).reduce((sum, entry) => sum + Math.max(0, Number(entry.balanceDue ?? Number(entry.amount || 0) - Number(entry.paidAmount || 0)) || 0), 0);
   const selectedSupplierTotalDue = Math.max(0, Number(selectedSupplier?.balancePayable) || 0, selectedSupplierBillsDue + selectedSupplierOtherKhataDue);
@@ -1077,27 +1070,14 @@ export default function ExpenseSupplier({
       });
     });
     inventory.forEach(product => {
-      const purchases = (product.supplierPurchases || []).filter(purchase => String(purchase.supplierId || '') === String(selectedSupplier.id));
+      const row = rows.get(String(product.id));
+      if (!row) return; // Show only products present on a saved supplier bill.
+      const purchases = (product.supplierPurchases || []).filter(purchase => String(purchase.supplierId || '') === String(selectedSupplier.id)
+        && ((purchase.billId && selectedSupplierRecordedBillIds.has(String(purchase.billId)))
+          || (purchase.invoiceNumber && selectedSupplierRecordedInvoiceNumbers.has(normalizeSupplierInvoiceNumber(purchase.invoiceNumber)))));
       const units = (product.units || []).filter(unit => String(unit.supplierId || '') === String(selectedSupplier.id));
-      const isLinked = purchases.length || units.length || String(product.supplierId || '') === String(selectedSupplier.id);
-      if (!isLinked) return;
-      const row = ensureRow(product.id, product.name);
       row.productName ||= product.name || 'Stock product';
-      const unbilledPurchases = purchases.filter(purchase => !(purchase.billId && selectedSupplierRecordedBillIds.has(String(purchase.billId)))
-        && !(purchase.invoiceNumber && selectedSupplierRecordedInvoiceNumbers.has(normalizeSupplierInvoiceNumber(purchase.invoiceNumber))));
-      [...unbilledPurchases].sort((a, b) => String(a.date || '').localeCompare(String(b.date || ''))).forEach(purchase => {
-        const quantity = Number(purchase.quantity || 0);
-        row.purchased += quantity;
-        row.purchaseValue += Number(purchase.unitCost || 0) * quantity;
-        if (String(purchase.date || '') >= row.lastPurchaseDate) {
-          row.lastPurchaseDate = String(purchase.date || '');
-          row.lastPurchaseQuantity = quantity;
-          row.lastPurchaseUnitCost = Number(purchase.unitCost ?? purchase.unitCostEntered ?? 0);
-          row.lastPurchaseInvoiceNumber = purchase.invoiceNumber || '';
-        }
-      });
-      if (!row.lastPurchaseDate) row.lastPurchaseDate = purchases.map(purchase => String(purchase.date || '')).sort().at(-1) || '';
-      const sourceIds = [...new Set([...(product.supplierPurchases || []).map(purchase => purchase.supplierId), product.supplierId].filter(Boolean).map(String))];
+      const sourceIds = [...new Set([...purchases.map(purchase => purchase.supplierId), product.supplierId].filter(Boolean).map(String))];
       const availableSupplierUnits = units.filter(unit => !['sold', 'returned', 'removed'].includes(String(unit.status || '').toLowerCase()));
       const hasUnitBatches = (product.units || []).length > 0;
       const hasVerifiedReceipt = String(product.supplierId || '') === String(selectedSupplier.id)
