@@ -228,6 +228,26 @@ test('keeps wrapped OCR descriptions with the centered quantity and cost row', (
   assert.equal(parsed.lines[1].name, 'Butterfly mixer grinder');
 });
 
+test('recovers OCR numeric rows when the quantity baseline has no description words', () => {
+  const line = (pdfY, entries) => ({
+    baseline: { y0: 1000 - pdfY },
+    words: entries.map(([text, x]) => ({ text, bbox: { x0: x, y0: 1000 - pdfY - 8, x1: x + 40, y1: 1000 - pdfY + 8 } }))
+  });
+  const items = supplierPdfOcrWordsToItems([], { height: 1000 }, 1, [
+    line(820, [['Triply Kadai with stainless steel lid', 100]]),
+    line(790, [['24cm premium quality', 100]]),
+    line(760, [['2', 700], ['1,705.00', 800], ['162.38 (5%)', 900], ['3,410.00', 1050]]),
+    line(700, [['Mixer Grinder 750W', 100], ['1', 700], ['3,667.00', 800], ['559.38 (18%)', 900], ['3,667.00', 1050]])
+  ]);
+  const recovered = parseSupplierOcrRows([items]);
+  assert.equal(recovered.length, 2);
+  assert.match(recovered[0].name, /Triply Kadai.*24cm premium quality/);
+  assert.equal(recovered[0].quantity, 2);
+  assert.equal(recovered[0].unitCost, 1705);
+  assert.equal(recovered[0].gstRate, 5);
+});
+
+
 test('recovers product rows from OCR when an invoice table header is unreadable', () => {
   const ocrPage = [
     textItem('CROMPTON', 40, 680), textItem('CF', 110, 680), textItem('SEA', 135, 680), textItem('WIND', 165, 680),
