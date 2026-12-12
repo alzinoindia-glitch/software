@@ -111,11 +111,16 @@ const readScannedSupplierPdf = async (pdf, onProgress) => {
         }
       }
     });
+    // Supplier invoices are usually a single page block with aligned table
+    // columns. This segmentation mode is more reliable for their item rows.
+    await worker.setParameters({ tessedit_pageseg_mode: '6' });
     const pages = [];
     for (let index = 1; index <= pdf.numPages; index++) {
       onProgress(`Scanning bill page ${index} of ${pdf.numPages}…`);
       const page = await pdf.getPage(index);
-      const scale = 2;
+      // Supplier invoices often contain dense tables and narrow quantity/GST
+      // columns. Render at print-like resolution so OCR can distinguish them.
+      const scale = 3;
       const viewport = page.getViewport({ scale });
       const canvas = document.createElement('canvas');
       canvas.width = Math.ceil(viewport.width);

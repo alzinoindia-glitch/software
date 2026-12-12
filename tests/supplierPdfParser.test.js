@@ -175,6 +175,28 @@ test('joins OCR words with uneven boxes and recognizes quantity before PCS unit 
   assert.equal(lines[0].unitCost, 100);
 });
 
+test('extracts supplier invoice items with serial numbers, HSN, GST columns and unit quantities', () => {
+  const words = [
+    { text: '1', bbox: { x0: 24, y0: 1260, x1: 34, y1: 1290 } },
+    { text: 'PESTLE', bbox: { x0: 90, y0: 1250, x1: 155, y1: 1295 } },
+    { text: '-4J', bbox: { x0: 162, y0: 1258, x1: 190, y1: 1288 } },
+    { text: '750W', bbox: { x0: 198, y0: 1255, x1: 245, y1: 1290 } },
+    { text: '85094090', bbox: { x0: 510, y0: 1255, x1: 590, y1: 1290 } },
+    { text: '2', bbox: { x0: 820, y0: 1255, x1: 835, y1: 1290 } },
+    { text: 'PCS', bbox: { x0: 840, y0: 1255, x1: 880, y1: 1290 } },
+    { text: '3,667.00', bbox: { x0: 900, y0: 1255, x1: 980, y1: 1290 } },
+    { text: '1,118.75', bbox: { x0: 1080, y0: 1255, x1: 1160, y1: 1290 } },
+    { text: '(18%)', bbox: { x0: 1170, y0: 1255, x1: 1220, y1: 1290 } },
+    { text: '7,334.00', bbox: { x0: 1300, y0: 1255, x1: 1380, y1: 1290 } }
+  ];
+  const items = supplierPdfOcrWordsToItems(words, { height: 1400 }, 3);
+  const lines = parseSupplierOcrRows([items]);
+  assert.equal(lines.length, 1);
+  assert.equal(lines[0].name, 'PESTLE -4J 750W');
+  assert.equal(lines[0].quantity, 2);
+  assert.equal(lines[0].unitCost, 3667);
+});
+
 test('recovers product rows from OCR when an invoice table header is unreadable', () => {
   const ocrPage = [
     textItem('CROMPTON', 40, 680), textItem('CF', 110, 680), textItem('SEA', 135, 680), textItem('WIND', 165, 680),

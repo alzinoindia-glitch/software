@@ -11,8 +11,8 @@ const isNumberCell = value => /^\s*(?:₹\s*)?[\d,]+(?:\.\d+)?\s*(?:(?:pcs?|unit
 const groupByBaseline = items => {
   const groups = [];
   [...items].filter(item => textOf(item)).sort((a, b) => yOf(b) - yOf(a)).forEach(item => {
-    const tolerance = item.isOcrWord ? 4.5 : 2.5;
-    let group = groups.find(row => Math.abs(row.y - yOf(item)) <= (row.isOcrWord || item.isOcrWord ? 4.5 : tolerance));
+    const tolerance = item.isOcrWord ? 9.5 : 2.5;
+    let group = groups.find(row => Math.abs(row.y - yOf(item)) <= (row.isOcrWord || item.isOcrWord ? 9.5 : tolerance));
     if (!group) {
       group = { y: yOf(item), items: [], isOcrWord: Boolean(item.isOcrWord) };
       groups.push(group);
@@ -226,7 +226,7 @@ export function parseSupplierOcrRows(pages) {
     for (const row of rows) {
       const rowText = row.items.map(textOf).join(' ').replace(/\s+/g, ' ').trim();
       if (!rowText || nonProductRow.test(rowText)) continue;
-      const words = row.items.filter(item => /[a-z]{2,}/i.test(textOf(item)) && !/^nos?\.?$/i.test(textOf(item)));
+      const words = row.items.filter(item => (/[a-z]{2,}/i.test(textOf(item)) || /\d+[a-z]|[a-z]+\d/i.test(textOf(item))) && !/^nos?\.?$/i.test(textOf(item)));
       const numbers = row.items.flatMap(item => numberTokens(textOf(item)).map(token => ({ ...token, x: xOf(item) })));
       if (!words.length || numbers.length < 2) continue;
 
@@ -241,7 +241,9 @@ export function parseSupplierOcrRows(pages) {
       const moneyTokens = numbers.filter(token => token !== quantityToken && token.value >= 10 && token.value < 100000000 && (!Number.isInteger(token.value) || String(Math.trunc(token.value)).length < 6));
       if (!quantityToken || !moneyTokens.length) continue;
 
-      const nameWords = row.items.filter(item => xOf(item) < quantityToken.x && /[\p{L}\p{N}]{2}/u.test(textOf(item))).map(textOf);
+      const firstDescriptionX = Math.min(...descriptionWords.map(item => xOf(item)));
+      const nameWords = row.items.filter(item => xOf(item) >= firstDescriptionX - 30 && xOf(item) < quantityToken.x
+        && /[\p{L}\p{N}]{2}/u.test(textOf(item)) && !/^\d{6,}$/.test(textOf(item))).map(textOf);
       const name = nameWords.join(' ').replace(/[^\p{L}\p{N}&+./()' -]/gu, ' ').replace(/\s+/g, ' ').trim();
       if (name.length < 3 || !/[a-z]{2,}/i.test(name)) continue;
       const rightmostMoney = moneyTokens.sort((a, b) => a.x - b.x || a.index - b.index).at(-1);
