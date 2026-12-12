@@ -165,6 +165,10 @@ export default function ExpenseSupplier({
   const [editingSupplierId, setEditingSupplierId] = useState('');
   const [supplierSearch, setSupplierSearch] = useState('');
   const [selectedSupplierProfileId, setSelectedSupplierProfileId] = useState('');
+  const [selectedSupplierBillDetail, setSelectedSupplierBillDetail] = useState(null);
+  const [showSupplierInvoices, setShowSupplierInvoices] = useState(false);
+  const [showSupplierStock, setShowSupplierStock] = useState(false);
+  const [showSupplierPayments, setShowSupplierPayments] = useState(false);
   const [suppName, setSuppName] = useState('');
   const [suppContact, setSuppContact] = useState('');
   const [suppPhone, setSuppPhone] = useState('');
@@ -952,6 +956,7 @@ export default function ExpenseSupplier({
       invoiceNo: invoice.invoiceNo || invoice.id || 'Invoice',
       date: invoice.date || '',
       customerName: invoice.customerName || 'Counter Customer',
+      productId: String(line.id || line.productId || ''),
       productName: line.name || 'Product',
       quantity: Number(allocation.quantity || 0),
     })).filter(row => row.supplierId && row.quantity > 0);
@@ -1113,6 +1118,40 @@ export default function ExpenseSupplier({
     });
     return [...rows.values()].sort((a, b) => String(a.productName).localeCompare(String(b.productName)));
   })();
+  const selectedSupplierCurrentStock = [...new Map(selectedSupplierInventory
+    .filter(row => row.productId && row.currentStock !== undefined)
+    .map(row => [String(row.productId), Number(row.currentStock || 0)])).values()]
+    .reduce((sum, stock) => sum + stock, 0);
+  const getSupplierBillProductRows = bill => {
+    const lines = bill.lines?.length ? bill.lines : [{ productId: bill.productId, productName: bill.productName || 'Stock item', quantity: bill.quantity, unitCost: bill.unitCost }];
+    const rows = new Map();
+    lines.forEach(line => {
+      const product = findHistoricalBillProductMatch(line, inventory)?.product || inventory.find(item => String(item.id) === String(line.productId));
+      const key = String(product?.id || line.productId || `name:${line.productName || line.lineId}`);
+      const quantity = Number(line.quantity || 0);
+      const unitCost = Number(line.unitCostEntered ?? line.unitCost ?? (quantity ? Number(line.totalAmount || 0) / quantity : 0));
+      const row = rows.get(key) || { key, product, name: product?.name || line.mappedProductName || line.productName || 'Stock item', quantity: 0, purchaseCost: 0 };
+      row.quantity += quantity;
+      row.purchaseCost += unitCost * quantity;
+      rows.set(key, row);
+    });
+    return [...rows.values()].map(row => {
+      const saleRows = supplierSaleRows.filter(sale => sale.supplierId === String(selectedSupplier?.id || '')
+        && sale.supplierBillId === String(bill.id)
+        && sale.productId === String(row.product?.id || row.key));
+      const units = (row.product?.units || []).filter(unit => String(unit.supplierBillId || '') === String(bill.id));
+      const activeUnits = units.filter(unit => !['sold', 'returned', 'removed'].includes(String(unit.status || '').toLowerCase()));
+      const soldUnits = units.filter(unit => String(unit.status || '').toLowerCase() === 'sold');
+      const exactUnitCoverage = units.length >= row.quantity;
+      return {
+        ...row,
+        unitCost: row.quantity ? row.purchaseCost / row.quantity : 0,
+        sold: saleRows.length ? saleRows.reduce((sum, sale) => sum + sale.quantity, 0) : (exactUnitCoverage ? soldUnits.length : null),
+        stockLeft: exactUnitCoverage ? activeUnits.length : null,
+        currentStock: row.product ? Number(row.product.stock || 0) : null
+      };
+    });
+  };
   const openSupplierProfile = supplierId => {
     setSelectedSupplierProfileId(supplierId);
   };
@@ -1330,7 +1369,7 @@ export default function ExpenseSupplier({
             <header style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12, flexWrap: 'wrap', paddingBottom: 12, borderBottom: '1px solid var(--border-color)' }}>
               <div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}><Building2 size={19} color="var(--accent-primary)" /><h2 id="supplier-profile-title" style={{ margin: 0, fontSize: '1.18rem' }}>{selectedSupplier.name}</h2></div>
-                <div style={{ marginTop: 5, color: 'var(--text-secondary)', fontSize: '0.82rem' }}>{selectedSupplier.contactPerson || 'No contact person'} · {selectedSupplier.phone || 'No phone'} · {selectedSupplier.city || 'Location not recorded'}{selectedSupplier.gstin ? ` · GSTIN ${selectedSupplier.gstin}` : ''}</div>
+                <div style={{ marginTop: 5, color: 'var(--text-secondary)', fontSize: '0.82rem' }}>{[selectedSupplier.contactPerson, selectedSupplier.phone, selectedSupplier.city, selectedSupplier.gstin && `GSTIN ${selectedSupplier.gstin}`].filter(Boolean).join(' · ') || 'Supplier details'}</div>
               </div>
               <div style={{ display: 'flex', gap: 7, flexShrink: 0 }}>
                 {role === 'admin' && <button type="button" className="btn-outline" disabled={selectedSupplierTotalDue <= 0} onClick={() => { setSupplierPaymentAmount(''); setSupplierPaymentMode('Cash'); setSupplierPaymentReference(''); setSupplierPaymentNote(''); setShowSupplierPaymentModal(true); }}>Record payment</button>}
@@ -1340,78 +1379,83 @@ export default function ExpenseSupplier({
               </div>
             </header>
 
-            <div className="supplier-profile-summary" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(145px,1fr))', gap: 8, marginTop: 12 }}>
+            <div className="supplier-profile-summary" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(130px,1fr))', gap: 8, marginTop: 12 }}>
               {[
                 ['Bills', selectedSupplierBillCount],
-                ['Units received', selectedSupplierUnitsReceived],
-                ['Linked stock now', getSupplierLinkedStock(selectedSupplier.id)],
+                ['Units bought', selectedSupplierUnitsReceived],
+                ['Current stock', selectedSupplierCurrentStock],
                 ['Units sold', selectedSupplierSales.quantity],
-                ['Purchase value', `₹${selectedSupplierPurchaseValue.toLocaleString('en-IN')}`],
-                ['Bills due', `₹${selectedSupplierBillsDue.toLocaleString('en-IN')}`],
-                ['Other Khata due', `₹${selectedSupplierOtherKhataDue.toLocaleString('en-IN')}`],
-                ['Total payable', `₹${selectedSupplierTotalDue.toLocaleString('en-IN')}`],
-              ].map(([label, value]) => <div key={label} style={{ padding: '0.7rem 0.8rem', border: '1px solid var(--border-color)', borderRadius: 10, background: 'var(--surface-secondary, var(--surface-primary))' }}><small style={{ color: 'var(--text-secondary)' }}>{label}</small><strong style={{ display: 'block', fontSize: '1.05rem', marginTop: 3 }}>{value}</strong></div>)}
+              ].map(([label, value]) => <div key={label} style={{ padding: '0.8rem 0.9rem', border: '1px solid var(--border-color)', borderRadius: 14, background: 'var(--surface-secondary, var(--surface-primary))' }}><small style={{ color: 'var(--text-secondary)' }}>{label}</small><strong style={{ display: 'block', fontSize: '1.25rem', marginTop: 3 }}>{value}</strong></div>)}
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, marginTop: 8, color: 'var(--text-secondary)', fontSize: '0.82rem' }}><span>Purchase ₹{selectedSupplierPurchaseValue.toLocaleString('en-IN')}</span><span>Due ₹{selectedSupplierTotalDue.toLocaleString('en-IN')}</span></div>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 14 }}>
+              <button type="button" className="btn-primary" onClick={() => setShowSupplierInvoices(value => !value)} style={{ borderRadius: 999, paddingInline: 18 }}>{showSupplierInvoices ? 'Hide invoices' : `Invoices · ${selectedSupplierBillCount}`}</button>
+              <button type="button" className="btn-outline" onClick={() => setShowSupplierStock(value => !value)} style={{ borderRadius: 999, paddingInline: 18 }}>{showSupplierStock ? 'Hide stock & sales' : 'Stock & sales'}</button>
+              <button type="button" className="btn-outline" onClick={() => setShowSupplierPayments(value => !value)} style={{ borderRadius: 999, paddingInline: 18 }}>{showSupplierPayments ? 'Hide payments' : 'Payments'}</button>
             </div>
 
-            <section style={{ marginTop: 16 }}>
-              <h3 style={{ margin: '0 0 8px', fontSize: '0.98rem' }}>Inventory linked to this supplier</h3>
-              <p style={{ margin: '-2px 0 8px', color: 'var(--text-secondary)', fontSize: '0.78rem' }}>Purchase lines are linked to existing products. Supplier-specific stock left and units sold are shown only when saved stock records can trace them; otherwise the source is marked unknown.</p>
+            {showSupplierStock && <section style={{ marginTop: 14 }}>
+              <h3 style={{ margin: '0 0 8px', fontSize: '0.98rem' }}>Products</h3>
               <div style={{ overflowX: 'auto', border: '1px solid var(--border-color)', borderRadius: 10 }}>
-                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.8rem', minWidth: 920 }}>
-                  <thead><tr style={{ textAlign: 'left', color: 'var(--text-secondary)', borderBottom: '1px solid var(--border-color)' }}><th style={{ padding: 9 }}>Product</th><th style={{ padding: 9 }}>Category</th><th style={{ padding: 9 }}>Received total</th><th style={{ padding: 9 }}>Last bill qty</th><th style={{ padding: 9 }}>Supplier stock left</th><th style={{ padding: 9 }}>Current total stock</th><th style={{ padding: 9 }}>Sold from supplier</th><th style={{ padding: 9 }}>Mixed-source sales not traced</th><th style={{ padding: 9 }}>Last received</th><th style={{ padding: 9 }}>Last buy cost / unit</th></tr></thead>
+                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.8rem', minWidth: 570 }}>
+                  <thead><tr style={{ textAlign: 'left', color: 'var(--text-secondary)', borderBottom: '1px solid var(--border-color)' }}><th style={{ padding: 9 }}>Product</th><th style={{ padding: 9 }}>Bought</th><th style={{ padding: 9 }}>Sold*</th><th style={{ padding: 9 }}>Bill stock left</th><th style={{ padding: 9 }}>Stock now</th><th style={{ padding: 9 }}>Last cost</th></tr></thead>
                   <tbody>{selectedSupplierInventory.length ? selectedSupplierInventory.map(product => <tr key={product.key} style={{ borderBottom: '1px solid var(--border-color)' }}>
-                    <td style={{ padding: 9, fontWeight: 700 }}>{product.productName}{!product.currentStock && product.currentStock !== 0 ? <small style={{ display: 'block', color: 'var(--status-red)' }}>Product not found in inventory</small> : null}</td>
-                    <td style={{ padding: 9 }}>{product.category || '—'}</td>
+                    <td style={{ padding: 9, fontWeight: 700 }}>{product.productName}{!product.currentStock && product.currentStock !== 0 ? <small style={{ display: 'block', color: 'var(--status-red)' }}>Not linked</small> : null}</td>
                     <td style={{ padding: 9 }}>{product.purchased}</td>
-                    <td style={{ padding: 9, fontWeight: 700 }}>{product.lastPurchaseQuantity || '—'}{product.lastPurchaseInvoiceNumber ? <small style={{ display: 'block', color: 'var(--text-secondary)' }}>{product.lastPurchaseInvoiceNumber}</small> : null}</td>
-                    <td style={{ padding: 9 }}>{product.linkedStock == null ? 'Not batch-tracked' : product.linkedStock}</td>
+                    <td style={{ padding: 9 }}>{product.sold || 0}{product.unattributedSold ? <small style={{ display: 'block', color: 'var(--text-secondary)' }}>+{product.unattributedSold} unlinked</small> : null}</td>
+                    <td style={{ padding: 9 }}>{product.linkedStock == null ? 'Not traced' : product.linkedStock}</td>
                     <td style={{ padding: 9 }}>{product.currentStock ?? '—'}</td>
-                    <td style={{ padding: 9 }}>{product.sold || 0}</td>
-                    <td style={{ padding: 9 }}>{product.unattributedSold ? `${product.unattributedSold} · source unknown` : '—'}</td>
-                    <td style={{ padding: 9 }}>{product.lastPurchaseDate || '—'}</td>
                     <td style={{ padding: 9 }}>{product.lastPurchaseUnitCost == null ? '—' : `₹${Number(product.lastPurchaseUnitCost).toLocaleString('en-IN')}`}</td>
-                  </tr>) : <tr><td colSpan="10" style={{ padding: 14, textAlign: 'center', color: 'var(--text-secondary)' }}>No supplier-linked stock or purchase lines have been recorded.</td></tr>}</tbody>
+                  </tr>) : <tr><td colSpan="6" style={{ padding: 14, textAlign: 'center', color: 'var(--text-secondary)' }}>No linked products yet.</td></tr>}</tbody>
                 </table>
               </div>
-            </section>
-
-            <section style={{ marginTop: 16 }}>
-              <h3 style={{ margin: '0 0 8px', fontSize: '0.98rem' }}>Supplier bills & purchase dates</h3>
-              {selectedSupplierBills.length ? <div style={{ display: 'grid', gap: 8 }}>{[...selectedSupplierBills].sort((a, b) => String(b.date || '').localeCompare(String(a.date || ''))).map(bill => {
-                const lines = bill.lines?.length ? bill.lines : [{ productName: bill.productName || 'Stock item', quantity: bill.quantity, unitCost: bill.unitCost }];
-                return <article key={bill.id} style={{ border: '1px solid var(--border-color)', borderRadius: 10, padding: '0.75rem' }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}><strong>{bill.invoiceNumber || 'Supplier bill'}</strong><span style={{ color: 'var(--text-secondary)' }}>{bill.date || 'Date not recorded'}</span></div>
-                  <div style={{ marginTop: 5, fontSize: '0.82rem' }}>{lines.map(line => `${line.productName || 'Stock item'} × ${Number(line.quantity || 0)} @ ₹${Number(line.unitCost || 0).toLocaleString('en-IN')}`).join(' · ')}</div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginTop: 7, fontSize: '0.8rem' }}><span>Total ₹{Number(bill.totalAmount || 0).toLocaleString('en-IN')} · {isSupplierPaymentUnverified(bill) ? 'Payment and due status unverified' : `Paid ₹${Number(bill.paidAmount || 0).toLocaleString('en-IN')} · Due ₹${Number(bill.balanceDue ?? Number(bill.totalAmount || 0) - Number(bill.paidAmount || 0)).toLocaleString('en-IN')}`}</span><span style={{ display: 'flex', gap: 6 }}>{bill.attachment && <button type="button" className="btn-outline" onClick={() => handleOpenSupplierBill(bill.attachment)}><FileCheck size={13} /> Open bill</button>}{role === 'admin' && <button type="button" className="btn-outline" onClick={() => { setSelectedSupplierProfileId(''); editSupplierBill(selectedSupplier.id, bill); }}>Edit bill</button>}</span></div>
-                </article>;
-              })}</div> : <div style={{ padding: 12, border: '1px solid var(--border-color)', borderRadius: 10, color: 'var(--text-secondary)' }}>No bills have been recorded for this supplier.</div>}
+              <small style={{ display: 'block', marginTop: 6, color: 'var(--text-secondary)' }}>*Sold counts are linked to saved sales records. Bill stock shows only quantities tracked to that supplier batch.</small>
+            </section>}
+            {showSupplierInvoices && <section style={{ marginTop: 14 }}>
+              <h3 style={{ margin: '0 0 8px', fontSize: '0.98rem' }}>Supplier invoices</h3>
+              {selectedSupplierBills.length ? <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(220px,1fr))', gap: 8 }}>{[...selectedSupplierBills].sort((a, b) => String(b.date || '').localeCompare(String(a.date || ''))).map(bill => {
+                const quantity = bill.quantity || (bill.lines || []).reduce((sum, line) => sum + Number(line.quantity || 0), 0);
+                return <button key={bill.id} type="button" onClick={() => setSelectedSupplierBillDetail(bill)} className="btn-outline" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, borderRadius: 16, padding: '0.8rem 0.95rem', textAlign: 'left' }}><span><strong style={{ display: 'block' }}>{bill.invoiceNumber || 'Supplier bill'}</strong><small style={{ display: 'block', marginTop: 3, color: 'var(--text-secondary)' }}>{bill.date || 'Date unavailable'} · {quantity} units</small></span><strong>₹{Number(bill.totalAmount || 0).toLocaleString('en-IN')}</strong></button>;
+              })}</div> : <div style={{ padding: 12, border: '1px solid var(--border-color)', borderRadius: 12, color: 'var(--text-secondary)' }}>No invoices saved.</div>}
               {selectedSupplierUnbilledPurchases.length > 0 && <div style={{ marginTop: 10, padding: 10, border: '1px solid var(--border-color)', borderRadius: 10 }}>
-                <strong style={{ fontSize: '0.82rem' }}>Older inventory purchase records not linked to a bill ({selectedSupplierUnbilledPurchases.length})</strong>
+                <strong style={{ fontSize: '0.82rem' }}>Older stock purchases without an invoice ({selectedSupplierUnbilledPurchases.length})</strong>
                 <div style={{ overflowX: 'auto', marginTop: 6 }}><table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.78rem', minWidth: 460 }}>
                   <thead><tr style={{ textAlign: 'left', color: 'var(--text-secondary)', borderBottom: '1px solid var(--border-color)' }}><th style={{ padding: 7 }}>Date</th><th style={{ padding: 7 }}>Invoice ref</th><th style={{ padding: 7 }}>Product</th><th style={{ padding: 7 }}>Qty</th><th style={{ padding: 7 }}>Recorded unit cost</th></tr></thead>
                   <tbody>{[...selectedSupplierUnbilledPurchases].sort((a, b) => String(b.date || '').localeCompare(String(a.date || ''))).map((purchase, index) => <tr key={`${purchase.supplierId}-${purchase.productName}-${purchase.date}-${index}`} style={{ borderBottom: '1px solid var(--border-color)' }}><td style={{ padding: 7 }}>{purchase.date || '—'}</td><td style={{ padding: 7 }}>{purchase.invoiceNumber || '—'}</td><td style={{ padding: 7 }}>{purchase.productName}</td><td style={{ padding: 7 }}>{purchase.quantity || '—'}</td><td style={{ padding: 7 }}>{purchase.unitCost == null ? '—' : `₹${Number(purchase.unitCost).toLocaleString('en-IN')}`}</td></tr>)}</tbody>
                 </table></div>
               </div>}
-            </section>
+            </section>}
 
-            <section style={{ marginTop: 16 }}>
-              <h3 style={{ margin: '0 0 8px', fontSize: '0.98rem' }}>Recent sales from this supplier’s stock</h3>
-              {supplierSaleRows.some(row => row.supplierId === String(selectedSupplier.id)) ? <div style={{ overflowX: 'auto', border: '1px solid var(--border-color)', borderRadius: 10 }}>
-                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.8rem', minWidth: 620 }}>
-                  <thead><tr style={{ textAlign: 'left', color: 'var(--text-secondary)', borderBottom: '1px solid var(--border-color)' }}><th style={{ padding: 9 }}>Sale date</th><th style={{ padding: 9 }}>Invoice</th><th style={{ padding: 9 }}>Customer</th><th style={{ padding: 9 }}>Product</th><th style={{ padding: 9 }}>Qty</th></tr></thead>
-                  <tbody>{supplierSaleRows.filter(row => row.supplierId === String(selectedSupplier.id)).map((row, index) => <tr key={`${row.invoiceNo}-${row.productName}-${index}`} style={{ borderBottom: '1px solid var(--border-color)' }}><td style={{ padding: 9 }}>{row.date || '—'}</td><td style={{ padding: 9 }}>{row.invoiceNo}</td><td style={{ padding: 9 }}>{row.customerName}</td><td style={{ padding: 9 }}>{row.productName}</td><td style={{ padding: 9 }}>{row.quantity}</td></tr>)}</tbody>
-                </table>
-              </div> : <div style={{ padding: 12, border: '1px solid var(--border-color)', borderRadius: 10, color: 'var(--text-secondary)' }}>No POS sales have been attributed to this supplier yet.</div>}
-            </section>
+            {selectedSupplierBillDetail && <div className="drawer-overlay" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) setSelectedSupplierBillDetail(null); }} style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1rem', zIndex: 2600 }}>
+              <section role="dialog" aria-modal="true" aria-labelledby="supplier-invoice-detail-title" onMouseDown={event => event.stopPropagation()} className="illoca-card animate-fade-in" style={{ width: 'min(760px, 100%)', maxHeight: '86vh', overflowY: 'auto', padding: '1rem', background: 'var(--surface-primary)' }}>
+                <header style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12, marginBottom: 12, borderBottom: '1px solid var(--border-color)', paddingBottom: 10 }}>
+                  <div><h3 id="supplier-invoice-detail-title" style={{ margin: 0 }}>{selectedSupplierBillDetail.invoiceNumber || 'Supplier invoice'}</h3><small style={{ color: 'var(--text-secondary)' }}>{selectedSupplier.name} · {selectedSupplierBillDetail.date || 'Date unavailable'}</small></div>
+                  <button type="button" className="btn-outline" onClick={() => setSelectedSupplierBillDetail(null)} aria-label="Close invoice details"><X size={16} /></button>
+                </header>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(120px,1fr))', gap: 8, marginBottom: 12 }}>
+                  <div style={{ padding: 10, borderRadius: 12, background: 'var(--surface-secondary, var(--surface-primary))' }}><small>Invoice total</small><strong style={{ display: 'block', marginTop: 3 }}>₹{Number(selectedSupplierBillDetail.totalAmount || 0).toLocaleString('en-IN')}</strong></div>
+                  <div style={{ padding: 10, borderRadius: 12, background: 'var(--surface-secondary, var(--surface-primary))' }}><small>Paid</small><strong style={{ display: 'block', marginTop: 3 }}>{isSupplierPaymentUnverified(selectedSupplierBillDetail) ? 'Unverified' : `₹${Number(selectedSupplierBillDetail.paidAmount || 0).toLocaleString('en-IN')}`}</strong></div>
+                  <div style={{ padding: 10, borderRadius: 12, background: 'var(--surface-secondary, var(--surface-primary))' }}><small>Due</small><strong style={{ display: 'block', marginTop: 3 }}>{isSupplierPaymentUnverified(selectedSupplierBillDetail) ? 'Unverified' : `₹${Number(selectedSupplierBillDetail.balanceDue ?? Number(selectedSupplierBillDetail.totalAmount || 0) - Number(selectedSupplierBillDetail.paidAmount || 0)).toLocaleString('en-IN')}`}</strong></div>
+                </div>
+                <div style={{ overflowX: 'auto', border: '1px solid var(--border-color)', borderRadius: 12 }}>
+                  <table style={{ width: '100%', borderCollapse: 'collapse', minWidth: 560, fontSize: '0.82rem' }}>
+                    <thead><tr style={{ textAlign: 'left', color: 'var(--text-secondary)', borderBottom: '1px solid var(--border-color)' }}><th style={{ padding: 9 }}>Product</th><th style={{ padding: 9 }}>Bought</th><th style={{ padding: 9 }}>Sold*</th><th style={{ padding: 9 }}>Bill stock left</th><th style={{ padding: 9 }}>Stock now</th><th style={{ padding: 9 }}>Buy cost</th></tr></thead>
+                    <tbody>{getSupplierBillProductRows(selectedSupplierBillDetail).map(row => <tr key={row.key} style={{ borderBottom: '1px solid var(--border-color)' }}><td style={{ padding: 9, fontWeight: 650 }}>{row.name}{!row.product && <small style={{ display: 'block', color: 'var(--status-red)' }}>Not linked to inventory</small>}</td><td style={{ padding: 9 }}>{row.quantity}</td><td style={{ padding: 9 }}>{row.sold ?? 'Not traced'}</td><td style={{ padding: 9 }}>{row.stockLeft ?? 'Not tracked by bill'}</td><td style={{ padding: 9 }}>{row.currentStock ?? '—'}</td><td style={{ padding: 9 }}>₹{row.unitCost.toLocaleString('en-IN')}</td></tr>)}</tbody>
+                  </table>
+                </div>
+                <small style={{ display: 'block', marginTop: 8, color: 'var(--text-secondary)' }}>*Sales and leftover stock are shown for this invoice only when saved records identify that bill. “Not traced” means the source records don’t identify it reliably.</small>
+                {selectedSupplierBillDetail.attachment && <button type="button" className="btn-outline" onClick={() => handleOpenSupplierBill(selectedSupplierBillDetail.attachment)} style={{ marginTop: 10 }}><FileCheck size={14} /> View source bill</button>}
+              </section>
+            </div>}
 
-            <section style={{ marginTop: 16 }}>
+            {showSupplierPayments && <section style={{ marginTop: 16 }}>
               <h3 style={{ margin: '0 0 8px', fontSize: '0.98rem' }}>Supplier payment history</h3>
               {selectedSupplier.payments?.length ? <div style={{ overflowX: 'auto', border: '1px solid var(--border-color)', borderRadius: 10 }}><table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.8rem', minWidth: 500 }}>
                 <thead><tr style={{ textAlign: 'left', color: 'var(--text-secondary)', borderBottom: '1px solid var(--border-color)' }}><th style={{ padding: 9 }}>Date</th><th style={{ padding: 9 }}>Mode</th><th style={{ padding: 9 }}>Reference / note</th><th style={{ padding: 9, textAlign: 'right' }}>Paid</th></tr></thead>
                 <tbody>{[...selectedSupplier.payments].sort((a, b) => String(b.date || '').localeCompare(String(a.date || ''))).map(payment => <tr key={payment.id} style={{ borderBottom: '1px solid var(--border-color)' }}><td style={{ padding: 9 }}>{payment.date || '—'}</td><td style={{ padding: 9 }}>{payment.mode || '—'}</td><td style={{ padding: 9 }}>{payment.note || '—'}</td><td style={{ padding: 9, textAlign: 'right', fontWeight: 700 }}>₹{Number(payment.amount || 0).toLocaleString('en-IN')}</td></tr>)}</tbody>
               </table></div> : <div style={{ padding: 12, border: '1px solid var(--border-color)', borderRadius: 10, color: 'var(--text-secondary)' }}>No supplier payments recorded.</div>}
               {selectedSupplier.khataEntries?.length > 0 && <div style={{ marginTop: 10, border: '1px solid var(--border-color)', borderRadius: 10, padding: 10 }}><strong style={{ fontSize: '0.82rem' }}>Other supplier Khata entries</strong><div style={{ display: 'grid', gap: 5, marginTop: 6 }}>{selectedSupplier.khataEntries.map(entry => <div key={entry.id} style={{ display: 'flex', justifyContent: 'space-between', gap: 10, fontSize: '0.78rem' }}><span>{entry.date || '—'} · {entry.description || 'Khata adjustment'}</span><span>₹{Number(entry.amount || 0).toLocaleString('en-IN')} · Due ₹{Number(entry.balanceDue ?? Number(entry.amount || 0) - Number(entry.paidAmount || 0)).toLocaleString('en-IN')}</span></div>)}</div></div>}
-            </section>
+            </section>}
           </section>
         </div>
       )}
