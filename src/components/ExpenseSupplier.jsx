@@ -129,7 +129,7 @@ const readScannedSupplierPdf = async (pdf, onProgress) => {
       if (!context) throw new Error('Could not prepare a page for OCR on this device.');
       await page.render({ canvasContext: context, viewport }).promise;
       const { data } = await worker.recognize(canvas);
-      pages.push(supplierPdfOcrWordsToItems(data.words, viewport, scale));
+      pages.push(supplierPdfOcrWordsToItems(data.words, viewport, scale, data.lines));
       canvas.width = 0;
       canvas.height = 0;
     }

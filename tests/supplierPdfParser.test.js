@@ -189,12 +189,16 @@ test('extracts supplier invoice items with serial numbers, HSN, GST columns and 
     { text: '(18%)', bbox: { x0: 1170, y0: 1255, x1: 1220, y1: 1290 } },
     { text: '7,334.00', bbox: { x0: 1300, y0: 1255, x1: 1380, y1: 1290 } }
   ];
-  const items = supplierPdfOcrWordsToItems(words, { height: 1400 }, 3);
+  const items = supplierPdfOcrWordsToItems(words, { height: 1400 }, 3, [{ words, baseline: { y0: 1260 } }]);
   const lines = parseSupplierOcrRows([items]);
   assert.equal(lines.length, 1);
   assert.equal(lines[0].name, 'PESTLE -4J 750W');
+  assert.equal(lines[0].hsn, '85094090');
   assert.equal(lines[0].quantity, 2);
   assert.equal(lines[0].unitCost, 3667);
+  assert.equal(lines[0].gstRate, 18);
+  assert.equal(lines[0].unitCostIncludesGst, true);
+  assert.equal(new Set(items.map(item => item.transform[5])).size, 1);
 });
 
 test('recovers product rows from OCR when an invoice table header is unreadable', () => {

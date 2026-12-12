@@ -246,16 +246,30 @@ export function parseSupplierOcrRows(pages) {
         && /[\p{L}\p{N}]{2}/u.test(textOf(item)) && !/^\d{6,}$/.test(textOf(item))).map(textOf);
       const name = nameWords.join(' ').replace(/[^\p{L}\p{N}&+./()' -]/gu, ' ').replace(/\s+/g, ' ').trim();
       if (name.length < 3 || !/[a-z]{2,}/i.test(name)) continue;
-      const rightmostMoney = moneyTokens.sort((a, b) => a.x - b.x || a.index - b.index).at(-1);
+      const hsn = row.items.find(item => xOf(item) >= firstDescriptionX && xOf(item) < quantityToken.x && /^\d{6,10}$/.test(textOf(item)))?.str || '';
+      const orderedMoney = [...moneyTokens].sort((a, b) => a.x - b.x || a.index - b.index);
+      const lineTotal = orderedMoney.at(-1);
+      const printedUnitPrice = orderedMoney.find(token => token.x > quantityToken.x && token !== lineTotal);
+      const percentMatch = rowText.match(/\b(\d{1,2}(?:\.\d+)?)\s*%/);
+      const gstRate = percentMatch ? Number(percentMatch[1]) : null;
+      const priceMatchesLineTotal = Boolean(printedUnitPrice && lineTotal
+        && Math.abs(printedUnitPrice.value * quantityToken.value - lineTotal.value) <= Math.max(2, lineTotal.value * 0.005));
+      const unitCostIncludesGst = priceMatchesLineTotal && gstRate ? true : null;
+      const unitCost = priceMatchesLineTotal
+        ? printedUnitPrice.value
+        : Math.round((lineTotal.value / quantityToken.value) * 100) / 100;
       candidates.push({
         name,
-        hsn: '',
+        hsn,
         quantity: quantityToken.value,
-        // Use the rightmost amount as the invoice line total and derive unit
-        // cost. The admin can correct this if the bill's columns differ.
-        unitCost: Math.round((rightmostMoney.value / quantityToken.value) * 100) / 100,
-        gstRate: null,
-        unitCostIncludesGst: null,
+        // When the printed unit rate times Qty equals the final line amount,
+        // retain that rate. This handles bills that show included GST as a
+        // separate breakdown column alongside the gross line amount.
+        unitCost,
+        gstRate,
+        unitCostIncludesGst,
+        gstAmountPerUnit: gstRate && unitCostIncludesGst
+          ? Math.round((unitCost * gstRate / (100 + gstRate) + Number.EPSILON) * 100) / 100 : null,
         identifiers: [],
         imei1Values: [],
         imei2Values: [],
@@ -272,17 +286,21 @@ export function parseSupplierOcrRows(pages) {
   return results;
 }
 
-export function supplierPdfOcrWordsToItems(words, viewport, scale = 1) {
-  return (words || []).filter(word => String(word?.text || '').trim() && word?.bbox).map(word => {
+export function supplierPdfOcrWordsToItems(words, viewport, scale = 1, lines = []) {
+  const lineWords = (lines || []).flatMap(line => (line.words || []).map(word => ({ word, baseline: line.baseline?.y0 })));
+  const sourceWords = lineWords.length ? lineWords : (words || []).map(word => ({ word, baseline: null }));
+  return sourceWords.filter(({ word }) => String(word?.text || '').trim() && word?.bbox).map(({ word, baseline }) => {
     const x = Number(word.bbox.x0);
     const yTop = Number(word.bbox.y1);
     if (!Number.isFinite(x) || !Number.isFinite(yTop)) return null;
+    const rowY = baseline !== null && baseline !== undefined && Number.isFinite(Number(baseline))
+      ? Number(baseline) : (Number(word.bbox.y0) + yTop) / 2;
     return {
       str: String(word.text).trim(),
-      // Center OCR word boxes on the text row. Box bottoms vary between words
-      // with ascenders/descenders, so using y1 directly can split one row into
-      // several baselines and prevent quantity/price cells from being joined.
-      transform: [0, 0, 0, 0, x / scale, (Number(viewport.height) - ((Number(word.bbox.y0) + yTop) / 2)) / scale],
+      // Tesseract line baselines align separate product, quantity and amount
+      // columns. Word-box centers vary with ascenders and descenders, so use
+      // the recognized row baseline whenever Tesseract provides one.
+      transform: [0, 0, 0, 0, x / scale, (Number(viewport.height) - rowY) / scale],
       isOcrWord: true
     };
   }).filter(Boolean);
