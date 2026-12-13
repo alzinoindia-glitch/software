@@ -22,6 +22,7 @@ import { applySupplierPayment } from '../utils/supplierPayments';
 import { applySupplierBillInventoryUpdate, getSupplierBillBalancePayable, getSupplierBillFinancialFields } from '../utils/supplierBillMode';
 import { normalizeSupplierInvoiceNumber } from '../utils/supplierInvoiceNumber';
 import { findMatchingInventoryVariant } from '../utils/inventoryVariantMatch';
+import { findSupplierIntakeMatch } from '../utils/supplierIntakeMatching';
 import { parseSupplierOcrInvoiceTable, parseSupplierPdfPages, supplierPdfOcrResultToItems } from '../utils/supplierPdfParser';
 import { getSupplierLineIdentifiers, normalizeSupplierLineIdentifiers, parseSupplierIdentifierList, validateSupplierLineIdentifiers } from '../utils/supplierIdentifiers';
 import { findDuplicateSupplier, normalizeSupplierName, normalizeSupplierPhone, validateSupplierDetails } from '../utils/supplierIdentity';
@@ -516,14 +517,20 @@ export default function ExpenseSupplier({
         if (parsed.invoiceDate) setInwardDate(parsed.invoiceDate);
         if (parsed.lines.length) {
           const lines = parsed.lines.map(parsedLine => {
-            const product = findMatchingInventoryVariant(inventory, { name: parsedLine.name }) || findSupplierAliasMatch(inventory, selectedSupplierId, parsedLine.name);
-            const importedCategory = product?.category || inferSupplierProductCategory(parsedLine.name, inventory);
             const lineIncludesGst = parsedLine.unitCostIncludesGst ?? detected;
+            const product = findSupplierIntakeMatch(inventory, {
+              name: parsedLine.name,
+              unitCost: parsedLine.unitCost,
+              unitCostIncludesGst: lineIncludesGst,
+              gstRate: parsedLine.gstRate
+            }, selectedSupplierId);
+            const importedCategory = product?.category || inferSupplierProductCategory(parsedLine.name, inventory);
             const line = newInwardLine();
             return {
               ...line,
               productId: product?.id || `NEW-${line.id}`,
               isNewProduct: !product,
+              forceNewProduct: !product,
               newProductName: product ? '' : parsedLine.name,
               newProductCategory: importedCategory,
               newProductBrand: product?.brand || '',
@@ -569,15 +576,21 @@ export default function ExpenseSupplier({
       if (billNo) setInwardInvoiceNumber(String(billNo));
       const lines = rows.map(row => {
         const productName = String(getCell(row, 'product', 'productname', 'item', 'itemname', 'model', 'description') || '').trim();
-        const product = findMatchingInventoryVariant(inventory, {
+        const importedGstRate = inferGstRateFromRow(row);
+        const unitCost = Number(getCell(row, 'unitcost', 'purchasecost', 'cost', 'rate', 'purchaseprice')) || 0;
+        const unitCostIncludesGst = inferGstInclusionFromRow(row);
+        const product = findSupplierIntakeMatch(inventory, {
           name: productName,
+          unitCost,
+          unitCostIncludesGst,
+          gstRate: importedGstRate,
           category: getCell(row, 'category'),
           brand: getCell(row, 'brand'),
           model: getCell(row, 'model'),
           ram: getCell(row, 'ram', 'memory'),
           storage: getCell(row, 'storage', 'capacity', 'rom'),
           color: getCell(row, 'color', 'colour')
-        }) || findSupplierAliasMatch(inventory, selectedSupplierId, productName);
+        }, selectedSupplierId);
         const list = value => String(value || '').split(/[\n,;]+/).map(value => value.trim()).filter(Boolean);
         let imei1Values = list(getCell(row, 'imei1', 'imei'));
         const imei2Values = list(getCell(row, 'imei2'));
@@ -587,20 +600,20 @@ export default function ExpenseSupplier({
         if (isImeiTrackedCategory(importedCategory) && !imei1Values.length) imei1Values = genericIds;
         else if (!identifiers.length) identifiers.push(...genericIds);
         const line = newInwardLine();
-        const importedGstRate = inferGstRateFromRow(row);
         return {
           ...line,
           productId: product?.id || (productName ? `NEW-${line.id}` : ''),
           isNewProduct: !product && Boolean(productName),
+          forceNewProduct: !product && Boolean(productName),
           newProductName: product ? '' : productName,
           newProductCategory: importedCategory,
           newProductBrand: product?.brand || String(getCell(row, 'brand') || '').trim(),
           newProductHsn: String(getCell(row, 'hsn', 'hsncode') || '').trim(),
           newProductGstRate: importedGstRate == null ? '' : String(importedGstRate),
           quantity: String(Number(getCell(row, 'quantity', 'qty', 'units', 'pcs')) || 1),
-          unitCost: String(Number(getCell(row, 'unitcost', 'purchasecost', 'cost', 'rate', 'purchaseprice')) || ''),
-          unitCostIncludesGst: inferGstInclusionFromRow(row),
-          gstInclusionSource: inferGstInclusionFromRow(row) === null ? 'unknown' : 'uploaded spreadsheet',
+          unitCost: String(unitCost || ''),
+          unitCostIncludesGst,
+          gstInclusionSource: unitCostIncludesGst === null ? 'unknown' : 'uploaded spreadsheet',
           identifiers,
           imei1Values,
           imei2Values,
@@ -669,7 +682,12 @@ export default function ExpenseSupplier({
         supplierId: selectedSupplierId,
         supplierName: supplier.name || ''
       };
-      const matchedProduct = line.forceNewProduct ? null : findMatchingInventoryVariant(inventory, proposedProduct);
+      const matchedProduct = line.forceNewProduct ? null : findSupplierIntakeMatch(inventory, {
+        ...proposedProduct,
+        unitCost,
+        unitCostIncludesGst: line.unitCostIncludesGst,
+        gstRate: newProductGstRate
+      }, selectedSupplierId);
       if (matchedProduct) return {
         ...normalizeSupplierLineIdentifiers(line, isImeiTrackedCategory(matchedProduct.category)),
         productId: matchedProduct.id,
