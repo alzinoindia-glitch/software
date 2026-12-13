@@ -463,6 +463,10 @@ body.theme-cream header.no-print {
   border-collapse: collapse;
   font-size: 0.86rem;
 }
+.invoice-register-table th + th,
+.invoice-register-table td + td {
+  border-left: 1px solid var(--border-color);
+}
 
 @media (max-width: 768px) {
   .invoice-register-table {
