@@ -450,7 +450,25 @@ body.theme-cream header.no-print {
 .supplier-history-link:hover { color: #0C4934; }
 .supplier-history-link svg { transform: rotate(-90deg); }
 
+/* Keep the invoice register readable as a table, with sideways scrolling on narrow screens. */
+.invoice-register-table-shell {
+  width: 100%;
+  overflow-x: auto;
+  overscroll-behavior-inline: contain;
+  -webkit-overflow-scrolling: touch;
+}
+.invoice-register-table {
+  width: 100%;
+  min-width: 1120px;
+  border-collapse: collapse;
+  font-size: 0.86rem;
+}
+
 @media (max-width: 768px) {
+  .invoice-register-table {
+    min-width: 1120px;
+  }
+
   .storefront-header-main-bar {
     min-height: 0;
     padding: 0.8rem 0.75rem !important;

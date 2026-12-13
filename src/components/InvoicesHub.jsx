@@ -743,8 +743,8 @@ export default function InvoicesHub({
             </div>
           </div>
         ) : (
-          <div style={{ overflowX: 'auto' }}>
-            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.86rem' }}>
+          <div className="invoice-register-table-shell">
+            <table className="invoice-register-table" aria-label="Store invoices and bills">
               <thead>
                 <tr style={{ borderBottom: '2px solid var(--border-color)', textAlign: 'left', color: 'var(--text-secondary)' }}>
                   <th style={{ padding: '0.65rem 0.5rem' }}>Invoice # & Type</th>
