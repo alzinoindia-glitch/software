@@ -119,17 +119,29 @@ export function parseSupplierPdfItems(items, inheritedColumns = null) {
       const quantity = findNumeric(row.items, quantityColumn);
       const description = row.items.some(item => inColumn(item, descriptionColumn) && headerKind(textOf(item)) !== 'description' && /[a-zA-Z]{2,}/.test(textOf(item)));
       const hasPrice = findNumeric(row.items, rateColumn) > 0 || findNumeric(row.items, amountColumn) > 0;
-      return { ...row, quantity, valid: quantity > 0 && description && hasPrice };
+      // OCR may put wrapped description words on lines above/below the row's
+      // centered quantity and price. The full description is recovered from
+      // the vertical row band below, so don't require it on the anchor line.
+      return { ...row, quantity, valid: quantity > 0 && (description || row.isOcrWord) && hasPrice };
     }).filter(row => row.valid).sort((a, b) => b.y - a.y);
 
   const rows = anchors.map((anchor, index) => {
+    const previousAnchor = anchors[index - 1];
     const nextAnchor = anchors[index + 1];
-    const bottom = nextAnchor ? nextAnchor.y + 2 : dataBottom - 1;
-    const labelBoundary = baselines.filter(row => row.y < anchor.y - 2 && row.y > bottom
+    // Treat each quantity/price baseline as the center of a table row. This
+    // keeps all wrapped description lines with their row even when they don't
+    // share the same OCR baseline as the numeric columns.
+    const top = anchor.isOcrWord
+      ? (previousAnchor ? (previousAnchor.y + anchor.y) / 2 : header.y - 2)
+      : anchor.y + 2.1;
+    const bottom = anchor.isOcrWord
+      ? (nextAnchor ? (anchor.y + nextAnchor.y) / 2 : dataBottom - 1)
+      : (nextAnchor ? nextAnchor.y + 2 : dataBottom - 1);
+    const labelBoundary = baselines.filter(row => row.y < top && row.y > bottom
       && row.items.some(item => /\b(cgst|sgst|igst|cess)\s*(?:output|input)?\b|sub\s*total|grand\s*total|amount\s*due|round\s*off|^total$/i.test(textOf(item))))
       .map(row => row.y).sort((a, b) => b - a)[0];
     const cellBottom = labelBoundary == null ? bottom : Math.max(bottom, labelBoundary + 2);
-    const cell = safeItems.filter(item => yOf(item) <= anchor.y + 2 && yOf(item) > cellBottom);
+    const cell = safeItems.filter(item => yOf(item) < top && yOf(item) > cellBottom);
     const descriptionMax = hsnColumn ? hsnColumn.min : quantityColumn?.min;
     const name = cell.filter(item => descriptionColumn && xOf(item) >= descriptionColumn.min && xOf(item) < descriptionMax
       && !inColumn(item, gstColumn)
@@ -145,7 +157,11 @@ export function parseSupplierPdfItems(items, inheritedColumns = null) {
     const gstSource = gstColumnText || taxText;
     const gstRates = [...gstSource.matchAll(/(\d+(?:\.\d+)?)\s*%/g)].map(match => Number(match[1]));
     const gstRate = gstRates.length ? gstRates.reduce((sum, value) => sum + value, 0) : null;
-    const unitCostIncludesGst = inclusiveRateHeader ? true : includesGst;
+    const rateTimesQuantityMatchesAmount = rate > 0 && amount > 0 && anchor.quantity > 0
+      && Math.abs(rate * anchor.quantity - amount) <= Math.max(2, amount * 0.005);
+    const unitCostIncludesGst = inclusiveRateHeader
+      ? true
+      : includesGst ?? (gstRate && rateTimesQuantityMatchesAmount ? true : null);
     const gstAmountPerUnit = gstRate && unitCost > 0 && unitCostIncludesGst !== null
       ? Math.round((unitCostIncludesGst ? unitCost * gstRate / (100 + gstRate) : unitCost * gstRate / 100) * 100) / 100
       : null;
@@ -168,7 +184,7 @@ const extractInvoiceSupplier = pages => {
   const gstinPattern = /\b\d{2}[A-Z]{5}\d{4}[A-Z][A-Z0-9]Z[A-Z0-9]\b/i;
   const gstinRowIndex = sellerRows.findIndex(row => /\b(gstin|gst\s*in|gst\s*no)\b/i.test(row) && gstinPattern.test(row));
   const gstin = gstinRowIndex >= 0 ? sellerRows[gstinRowIndex].match(gstinPattern)?.[0]?.toUpperCase() || '' : '';
-  const explicitSeller = sellerRows.map(row => row.match(/\b(?:seller|supplier|vendor|sold\s+by|bill\s+from)\s*[:\-]\s*(.{3,})/i)?.[1]?.trim()).find(Boolean) || '';
+  const explicitSeller = sellerRows.map(row => row.match(/\b(?:seller|supplier|vendor|sold\s+by|bill\s+from)\s*[:-]\s*(.{3,})/i)?.[1]?.trim()).find(Boolean) || '';
   const ignoredName = /\b(tax\s+invoice|invoice\s+(?:no|number|date)|original\s+for|duplicate\s+for|gstin|gst\s*in|phone|mobile|email|address|state\s+code|place\s+of\s+supply|bill(?:ed)?\s+to|ship(?:ped)?\s+to|buyer|receiver|consignee|customer|total|page\s+\d+)\b/i;
   const gstContext = gstinRowIndex >= 0 ? sellerRows.slice(Math.max(0, gstinRowIndex - 5), gstinRowIndex + 1).reverse() : [];
   const namedRows = sellerRows.filter(row => /[a-z]{3}/i.test(row) && !ignoredName.test(row) && !/\b\d{6,}\b/.test(row) && row.length <= 90);
@@ -260,6 +276,7 @@ export function parseSupplierOcrRows(pages) {
         : Math.round((lineTotal.value / quantityToken.value) * 100) / 100;
       candidates.push({
         name,
+        ocrY: row.y,
         hsn,
         quantity: quantityToken.value,
         // When the printed unit rate times Qty equals the final line amount,
@@ -276,14 +293,153 @@ export function parseSupplierOcrRows(pages) {
         extractionConfidence: 'review'
       });
     }
-    // OCR frequently emits the same row twice when text boxes overlap.
-    const seen = new Set();
-    candidates.forEach(candidate => {
+    // Scanned invoices often center the quantity and price vertically in a
+    // tall table cell while the product name wraps across several OCR lines.
+    // Recover these rows by finding numeric anchors first, then collecting the
+    // description from the surrounding cell band.
+    const numericAnchors = rows.map(row => {
+      const numbers = row.items.flatMap(item => numberTokens(textOf(item)).map(token => ({ ...token, x: xOf(item) })));
+      const isMoney = token => token.value >= 10
+        && (!Number.isInteger(token.value) || String(Math.trunc(token.value)).length < 6);
+      const qtyToken = numbers.filter(token => token.x > 25
+          && Number.isInteger(token.value) && token.value >= 1 && token.value <= 999)
+        .sort((a, b) => b.x - a.x)
+        .find(token => numbers.filter(item => item.x > token.x && isMoney(item)).length >= 2);
+      if (!qtyToken) return null;
+      const money = numbers.filter(token => token.x > qtyToken.x && isMoney(token));
+      const amount = [...money].sort((a, b) => b.x - a.x || b.index - a.index)[0];
+      const unitPrice = money.filter(token => token.x > qtyToken.x && token !== amount)
+        .sort((a, b) => a.x - b.x)[0];
+      return { row, qtyToken, amount, unitPrice, money };
+    }).filter(Boolean).sort((a, b) => b.row.y - a.row.y);
+    for (let index = 0; index < numericAnchors.length; index += 1) {
+      const anchor = numericAnchors[index];
+      const previous = numericAnchors[index - 1];
+      const next = numericAnchors[index + 1];
+      const top = previous ? (previous.row.y + anchor.row.y) / 2
+        : anchor.row.y + Math.max(28, next ? anchor.row.y - next.row.y : 28);
+      const bottom = next ? (anchor.row.y + next.row.y) / 2
+        : anchor.row.y - Math.max(28, previous ? previous.row.y - anchor.row.y : 28);
+      const cell = (page || []).filter(item => yOf(item) <= top && yOf(item) >= bottom);
+      const name = cell.filter(item => xOf(item) > 25 && xOf(item) < anchor.qtyToken.x
+          && /[a-z]{2,}/i.test(textOf(item)) && !/^\d{6,10}$/.test(textOf(item)))
+        .sort((a, b) => yOf(b) - yOf(a) || xOf(a) - xOf(b))
+        .map(textOf).join(' ').replace(/[^\p{L}\p{N}&+./()' -]/gu, ' ').replace(/\s+/g, ' ').trim();
+      if (name.length < 3) continue;
+      const amount = anchor.amount.value;
+      const rateMatchesTotal = Boolean(anchor.unitPrice
+        && Math.abs(anchor.unitPrice.value * anchor.qtyToken.value - amount) <= Math.max(2, amount * 0.005));
+      const unitCost = rateMatchesTotal ? anchor.unitPrice.value
+        : Math.round((amount / anchor.qtyToken.value) * 100) / 100;
+      const rowText = cell.map(textOf).join(' ');
+      const percentMatch = rowText.match(/\b(\d{1,2}(?:\.\d+)?)\s*%/);
+      const gstRate = percentMatch ? Number(percentMatch[1]) : null;
+      const includesGst = Boolean(gstRate && rateMatchesTotal);
+      if (candidates.some(candidate => candidate.quantity === anchor.qtyToken.value
+        && Math.abs(candidate.unitCost - unitCost) < 0.02
+        && (candidate.ocrY == null || Math.abs(candidate.ocrY - anchor.row.y) <= 12))) continue;
+      candidates.push({
+        name,
+        ocrY: anchor.row.y,
+        hsn: cell.find(item => /^\d{6,10}$/.test(textOf(item)) && xOf(item) < anchor.qtyToken.x)?.str || '',
+        quantity: anchor.qtyToken.value,
+        unitCost,
+        gstRate,
+        unitCostIncludesGst: gstRate ? includesGst : null,
+        gstAmountPerUnit: gstRate && includesGst
+          ? Math.round((unitCost * gstRate / (100 + gstRate) + Number.EPSILON) * 100) / 100 : null,
+        identifiers: [], imei1Values: [], imei2Values: [], extractionConfidence: 'review'
+      });
+    }
+    const unique = new Set();
+    for (const candidate of [...candidates].sort((a, b) => (b.ocrY || 0) - (a.ocrY || 0))) {
       const key = `${candidate.name.toLowerCase()}|${candidate.quantity}|${candidate.unitCost}`;
-      if (!seen.has(key)) { seen.add(key); results.push(candidate); }
-    });
+      if (!unique.has(key)) { unique.add(key); const { ocrY: _ocrY, ...result } = candidate; results.push(result); }
+    }
   }
   return results;
+}
+
+/**
+ * Parse scanned invoices whose table uses aligned columns and numbered rows.
+ * Whole-page OCR can merge descriptions from every row into one line; this
+ * parser uses the printed row number + quantity/rate/amount column positions
+ * as strong row anchors and joins wrapped description lines only within each
+ * numbered row. It deliberately ignores rows without all three numeric cells.
+ */
+export function parseSupplierOcrInvoiceTable(pages) {
+  const output = [];
+  for (const page of pages || []) {
+    const rows = groupByBaseline(page || []);
+    const anchors = rows.map(row => {
+      const cell = (min, max) => row.items.filter(item => xOf(item) >= min && xOf(item) < max);
+      const serial = cell(6, 35).map(item => numeric(textOf(item))).find(value => Number.isInteger(value) && value > 0 && value <= 999);
+      let quantity = cell(315, 370).map(item => numeric(textOf(item))).find(value => Number.isInteger(value) && value > 0 && value <= 999);
+      const rateToken = cell(370, 428).find(item => numberTokens(textOf(item)).length);
+      const amountToken = cell(520, 600).find(item => numberTokens(textOf(item)).length);
+      if (!serial || !rateToken || !amountToken) return null;
+      let unitCost = numeric(textOf(rateToken));
+      // OCR occasionally drops the decimal mark in rates such as 1,930.00.
+      if (unitCost >= 100000 && unitCost < 10000000) unitCost /= 100;
+      if (unitCost < 1 || unitCost > 1000000) return null;
+      if (!quantity) {
+        const amount = numeric(textOf(amountToken));
+        const ratio = amount / unitCost;
+        // A few printed digits are misread as letters; infer Qty only when the
+        // independently printed line amount is an exact rate multiple.
+        if (Number.isInteger(ratio) && ratio >= 1 && ratio <= 999) quantity = ratio;
+      }
+      if (!quantity) return null;
+      const gstText = cell(425, 515).map(textOf).join(' ');
+      const gstRate = gstText.match(/\b(\d{1,2}(?:\.\d+)?)\s*%/);
+      return { row, serial, quantity, unitCost, gstRate: gstRate ? Number(gstRate[1]) : null };
+    }).filter(Boolean).sort((a, b) => b.row.y - a.row.y);
+
+    const descriptionRows = rows.map(row => ({
+      y: row.y,
+      items: row.items.filter(item => xOf(item) >= 28 && xOf(item) < 200
+        && /[\p{L}\p{N}]/u.test(textOf(item)))
+    })).filter(row => row.items.length).sort((a, b) => b.y - a.y);
+    const descriptionClusters = [];
+    for (const row of descriptionRows) {
+      const text = row.items.map(textOf).join(' ');
+      if (/\b(item\s*name|description|particulars|total|taxable|cgst|sgst|invoice|bank details)\b/i.test(text)) continue;
+      const cluster = descriptionClusters.at(-1);
+      if (!cluster || cluster.lastY - row.y > 14) descriptionClusters.push({ y: row.y, lastY: row.y, rows: [row] });
+      else {
+        cluster.rows.push(row);
+        cluster.lastY = row.y;
+        cluster.y = cluster.rows.reduce((sum, part) => sum + part.y, 0) / cluster.rows.length;
+      }
+    }
+    const firstAnchorY = anchors[0]?.row.y || 0;
+    const lastAnchorY = anchors.at(-1)?.row.y || 0;
+    const parsedLineValue = anchors.reduce((sum, anchor) => sum + anchor.quantity * anchor.unitCost, 0);
+    const invoiceTotalMatches = anchors.some(anchor => anchor.gstRate != null)
+      && rows.some(row => row.y < lastAnchorY - 8 && row.items.some(item => xOf(item) >= 520
+        && numberTokens(textOf(item)).some(token => Math.abs(token.value - parsedLineValue) <= Math.max(1, parsedLineValue * 0.002))));
+    for (const anchor of anchors) {
+      const nameCluster = descriptionClusters
+        .filter(cluster => cluster.y <= firstAnchorY + 2 && cluster.y >= lastAnchorY - 2)
+        .sort((a, b) => Math.abs(a.y - anchor.row.y) - Math.abs(b.y - anchor.row.y))[0];
+      if (!nameCluster) continue;
+      const name = nameCluster.rows.flatMap(row => row.items.sort((a, b) => xOf(a) - xOf(b)))
+        .map(textOf).join(' ')
+        .replace(/[^\p{L}\p{N}&+./()' -]/gu, ' ')
+        .replace(/\s+/g, ' ').trim()
+        .replace(/^(?:\d{1,3}\s+)?\|\s*/, '')
+        .replace(/\s+/g, ' ');
+      if (name.length < 3 || !/[a-z]{2}/i.test(name)) continue;
+      const hsn = anchor.row.items.find(item => xOf(item) >= 200 && xOf(item) < 315 && /^\d{6,10}$/.test(textOf(item)))?.str || '';
+      output.push({
+        name, hsn, quantity: anchor.quantity, unitCost: Math.round(anchor.unitCost * 100) / 100,
+        gstRate: anchor.gstRate, unitCostIncludesGst: anchor.gstRate == null || !invoiceTotalMatches ? null : true,
+        gstAmountPerUnit: null,
+        identifiers: [], imei1Values: [], imei2Values: [], extractionConfidence: 'review'
+      });
+    }
+  }
+  return output;
 }
 
 export function supplierPdfOcrWordsToItems(words, viewport, scale = 1, lines = []) {
@@ -304,4 +460,16 @@ export function supplierPdfOcrWordsToItems(words, viewport, scale = 1, lines = [
       isOcrWord: true
     };
   }).filter(Boolean);
+}
+
+// Tesseract.js v7 returns recognized words under blocks/paragraphs/lines
+// when block output is requested. Accept both that shape and the legacy
+// top-level words/lines shape so OCR results are never silently discarded.
+export function supplierPdfOcrResultToItems(data, viewport, scale = 1) {
+  const nestedLines = (data?.blocks || []).flatMap(block => block.paragraphs || [])
+    .flatMap(paragraph => paragraph.lines || []);
+  const lines = Array.isArray(data?.lines) && data.lines.length ? data.lines : nestedLines;
+  const nestedWords = lines.flatMap(line => line.words || []);
+  const words = Array.isArray(data?.words) && data.words.length ? data.words : nestedWords;
+  return supplierPdfOcrWordsToItems(words, viewport, scale, lines);
 }
