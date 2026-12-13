@@ -119,14 +119,18 @@ export function parseSupplierPdfItems(items, inheritedColumns = null) {
       const quantity = findNumeric(row.items, quantityColumn);
       const description = row.items.some(item => inColumn(item, descriptionColumn) && headerKind(textOf(item)) !== 'description' && /[a-zA-Z]{2,}/.test(textOf(item)));
       const hasPrice = findNumeric(row.items, rateColumn) > 0 || findNumeric(row.items, amountColumn) > 0;
-      // Wrapped OCR descriptions may not share a baseline with centered numeric cells.
+      // OCR may put wrapped description words on lines above/below the row's
+      // centered quantity and price. The full description is recovered from
+      // the vertical row band below, so don't require it on the anchor line.
       return { ...row, quantity, valid: quantity > 0 && (description || row.isOcrWord) && hasPrice };
     }).filter(row => row.valid).sort((a, b) => b.y - a.y);
 
   const rows = anchors.map((anchor, index) => {
     const previousAnchor = anchors[index - 1];
     const nextAnchor = anchors[index + 1];
-    // OCR row anchors can be vertically centered while descriptions wrap around them.
+    // Treat each quantity/price baseline as the center of a table row. This
+    // keeps all wrapped description lines with their row even when they don't
+    // share the same OCR baseline as the numeric columns.
     const top = anchor.isOcrWord
       ? (previousAnchor ? (previousAnchor.y + anchor.y) / 2 : header.y - 2)
       : anchor.y + 2.1;
@@ -180,7 +184,7 @@ const extractInvoiceSupplier = pages => {
   const gstinPattern = /\b\d{2}[A-Z]{5}\d{4}[A-Z][A-Z0-9]Z[A-Z0-9]\b/i;
   const gstinRowIndex = sellerRows.findIndex(row => /\b(gstin|gst\s*in|gst\s*no)\b/i.test(row) && gstinPattern.test(row));
   const gstin = gstinRowIndex >= 0 ? sellerRows[gstinRowIndex].match(gstinPattern)?.[0]?.toUpperCase() || '' : '';
-  const explicitSeller = sellerRows.map(row => row.match(/\b(?:seller|supplier|vendor|sold\s+by|bill\s+from)\s*[:\-]\s*(.{3,})/i)?.[1]?.trim()).find(Boolean) || '';
+  const explicitSeller = sellerRows.map(row => row.match(/\b(?:seller|supplier|vendor|sold\s+by|bill\s+from)\s*[:-]\s*(.{3,})/i)?.[1]?.trim()).find(Boolean) || '';
   const ignoredName = /\b(tax\s+invoice|invoice\s+(?:no|number|date)|original\s+for|duplicate\s+for|gstin|gst\s*in|phone|mobile|email|address|state\s+code|place\s+of\s+supply|bill(?:ed)?\s+to|ship(?:ped)?\s+to|buyer|receiver|consignee|customer|total|page\s+\d+)\b/i;
   const gstContext = gstinRowIndex >= 0 ? sellerRows.slice(Math.max(0, gstinRowIndex - 5), gstinRowIndex + 1).reverse() : [];
   const namedRows = sellerRows.filter(row => /[a-z]{3}/i.test(row) && !ignoredName.test(row) && !/\b\d{6,}\b/.test(row) && row.length <= 90);
@@ -331,7 +335,6 @@ export function parseSupplierOcrRows(pages) {
       const percentMatch = rowText.match(/\b(\d{1,2}(?:\.\d+)?)\s*%/);
       const gstRate = percentMatch ? Number(percentMatch[1]) : null;
       const includesGst = Boolean(gstRate && rateMatchesTotal);
-      const key = `${name.toLowerCase()}|${anchor.qtyToken.value}|${unitCost}`;
       if (candidates.some(candidate => candidate.quantity === anchor.qtyToken.value
         && Math.abs(candidate.unitCost - unitCost) < 0.02
         && (candidate.ocrY == null || Math.abs(candidate.ocrY - anchor.row.y) <= 12))) continue;
@@ -351,12 +354,19 @@ export function parseSupplierOcrRows(pages) {
     const unique = new Set();
     for (const candidate of [...candidates].sort((a, b) => (b.ocrY || 0) - (a.ocrY || 0))) {
       const key = `${candidate.name.toLowerCase()}|${candidate.quantity}|${candidate.unitCost}`;
-      if (!unique.has(key)) { unique.add(key); const { ocrY, ...result } = candidate; results.push(result); }
+      if (!unique.has(key)) { unique.add(key); const { ocrY: _ocrY, ...result } = candidate; results.push(result); }
     }
   }
   return results;
 }
 
+/**
+ * Parse scanned invoices whose table uses aligned columns and numbered rows.
+ * Whole-page OCR can merge descriptions from every row into one line; this
+ * parser uses the printed row number + quantity/rate/amount column positions
+ * as strong row anchors and joins wrapped description lines only within each
+ * numbered row. It deliberately ignores rows without all three numeric cells.
+ */
 export function parseSupplierOcrInvoiceTable(pages) {
   const output = [];
   for (const page of pages || []) {
@@ -432,8 +442,6 @@ export function parseSupplierOcrInvoiceTable(pages) {
   return output;
 }
 
-
-
 export function supplierPdfOcrWordsToItems(words, viewport, scale = 1, lines = []) {
   const lineWords = (lines || []).flatMap(line => (line.words || []).map(word => ({ word, baseline: line.baseline?.y0 })));
   const sourceWords = lineWords.length ? lineWords : (words || []).map(word => ({ word, baseline: null }));
@@ -445,15 +453,18 @@ export function supplierPdfOcrWordsToItems(words, viewport, scale = 1, lines = [
       ? Number(baseline) : (Number(word.bbox.y0) + yTop) / 2;
     return {
       str: String(word.text).trim(),
+      // Tesseract line baselines align separate product, quantity and amount
+      // columns. Word-box centers vary with ascenders and descenders, so use
+      // the recognized row baseline whenever Tesseract provides one.
       transform: [0, 0, 0, 0, x / scale, (Number(viewport.height) - rowY) / scale],
       isOcrWord: true
     };
   }).filter(Boolean);
 }
 
-
 // Tesseract.js v7 returns recognized words under blocks/paragraphs/lines
-// when block output is requested. Accept that shape and the legacy top-level shape.
+// when block output is requested. Accept both that shape and the legacy
+// top-level words/lines shape so OCR results are never silently discarded.
 export function supplierPdfOcrResultToItems(data, viewport, scale = 1) {
   const nestedLines = (data?.blocks || []).flatMap(block => block.paragraphs || [])
     .flatMap(paragraph => paragraph.lines || []);

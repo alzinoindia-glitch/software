@@ -5,13 +5,14 @@ import { parseSupplierOcrInvoiceTable, parseSupplierOcrRows, parseSupplierPdfIte
 const textItem = (str, x, y) => ({ str, transform: [1, 0, 0, 1, x, y] });
 
 test('reads Tesseract.js v7 nested blocks when converting scanned PDF OCR output', () => {
+  const y = 700;
   const line = (entries, baseline) => ({
     baseline: { y0: baseline },
     words: entries.map(([text, x]) => ({ text, bbox: { x0: x, y0: baseline - 8, x1: x + 45, y1: baseline + 8 } }))
   });
   const result = supplierPdfOcrResultToItems({ blocks: [{ paragraphs: [{ lines: [
     line([['Description', 100], ['Qty', 700], ['Rate', 800], ['Amount', 1050]], 900),
-    line([['Butterfly', 100], ['Mixer', 200], ['2', 700], ['1,705.00', 800], ['3,410.00', 1050]], 700)
+    line([['Butterfly', 100], ['Mixer', 200], ['2', 700], ['1,705.00', 800], ['3,410.00', 1050]], y)
   ] }] }] }, { height: 1000 }, 1);
   const parsed = parseSupplierOcrRows([result]);
   assert.equal(parsed.length, 1);
@@ -336,7 +337,6 @@ test('recovers OCR numeric rows when the quantity baseline has no description wo
   assert.equal(recovered[0].unitCost, 1705);
   assert.equal(recovered[0].gstRate, 5);
 });
-
 
 test('recovers product rows from OCR when an invoice table header is unreadable', () => {
   const ocrPage = [

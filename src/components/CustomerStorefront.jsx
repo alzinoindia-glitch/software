@@ -116,6 +116,13 @@ export default function CustomerStorefront({
   onNavigatePortal = () => {},
   theme = 'cream'
 }) {
+  const [showStoreIntro, setShowStoreIntro] = useState(() => {
+    try {
+      return window.sessionStorage.getItem('alzino-store-intro-seen') !== '1';
+    } catch {
+      return true;
+    }
+  });
   const [selectedCategory, setSelectedCategory] = useState('all'); 
   const [searchTerm, setSearchTerm] = useState('');
   const [sortBy, setSortBy] = useState('featured'); 
@@ -135,6 +142,13 @@ export default function CustomerStorefront({
       : `+${storePhoneDigits}`;
   const storeWhatsAppDigits = String(shopConfig.whatsappNumber || shopConfig.phone || '9121212292').replace(/\D/g, '');
   const storeWhatsAppHref = `https://wa.me/${storeWhatsAppDigits.length === 10 ? `91${storeWhatsAppDigits}` : storeWhatsAppDigits}`;
+
+  useEffect(() => {
+    if (!showStoreIntro) return undefined;
+    try { window.sessionStorage.setItem('alzino-store-intro-seen', '1'); } catch { /* storage may be unavailable */ }
+    const introTimer = window.setTimeout(() => setShowStoreIntro(false), 2400);
+    return () => window.clearTimeout(introTimer);
+  }, [showStoreIntro]);
 
   useEffect(() => {
     if (!isSupabaseConfigured()) return undefined;
@@ -769,6 +783,24 @@ export default function CustomerStorefront({
       color: '#1A1C1E',
       fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif'
     }}>
+
+      {showStoreIntro && (
+        <div className="storefront-intro" role="status" aria-label="Welcome to Alzino home appliances, mobiles and accessories">
+          <div className="storefront-intro-content">
+            <div className="storefront-intro-logo">
+              <AlzinoLogo height={72} markScale={1.22} wordmarkScale={1.08} textColor="#FFFFFF" swooshColor="#FACC15" />
+            </div>
+            <p className="storefront-intro-welcome">Welcome to ALZINO</p>
+            <div className="storefront-intro-categories" aria-label="Home Appliances, Mobiles, Accessories">
+              <span><Tv size={18} aria-hidden="true" /> Home Appliances</span>
+              <i aria-hidden="true" />
+              <span><Smartphone size={18} aria-hidden="true" /> Mobiles</span>
+              <i aria-hidden="true" />
+              <span><Cable size={18} aria-hidden="true" /> Accessories</span>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* ========================================================================= */}
       {/* 1. QUICK-COMMERCE APP HEADER (BLINKIT / ZEPTO / INSTAMART STYLE) */}

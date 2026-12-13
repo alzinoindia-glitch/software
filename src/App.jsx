@@ -1106,6 +1106,7 @@ export default function App() {
           <AnalyticsReports
             invoices={invoices}
             expenses={expenses}
+            suppliers={suppliers}
             inventory={inventory}
             customers={customers}
             usedPurchases={usedPurchases}
