@@ -1,5 +1,6 @@
 import { getSalePriceBreakdown } from './gstPricing.js';
 import { getInvoiceProfitSummary } from './profitAccounting.js';
+import { normalizeBusinessDate } from './dateUtils.js';
 
 export const getInvoiceTransactions = (invoices = [], predicate = () => true) => invoices.flatMap((invoice) =>
   (invoice.returnTransactions || [])
@@ -132,8 +133,9 @@ export const sumPendingRefundLiabilities = (invoices = [], predicate = () => tru
     .reduce((sum, entry) => sum + Math.max(0, Number(entry.refundPendingAmount) || 0), 0);
 
 export const isDateInReportRange = (date, dateFilter, todayStr, currentMonthStr) => {
-  if (dateFilter === 'today') return String(date || '').slice(0, 10) === todayStr;
-  if (dateFilter === 'month') return String(date || '').startsWith(currentMonthStr);
+  const businessDate = normalizeBusinessDate(date);
+  if (dateFilter === 'today') return businessDate === todayStr;
+  if (dateFilter === 'month') return businessDate.startsWith(currentMonthStr);
   return true;
 };
 

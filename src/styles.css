@@ -127,6 +127,122 @@ body.theme-cream header.no-print {
   background-image: radial-gradient(ellipse at 50% 0%, rgba(255, 252, 241, 0.9), transparent 40rem) !important;
 }
 
+.storefront-intro {
+  position: fixed;
+  inset: 0;
+  z-index: 10000;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  color: #fff;
+  background: radial-gradient(ellipse at 50% 42%, #17664d 0%, #0b382b 48%, #08271f 100%);
+  animation: storefront-intro-exit 480ms ease 1.9s forwards;
+}
+
+.storefront-intro::before,
+.storefront-intro::after {
+  position: absolute;
+  width: min(82vw, 620px);
+  aspect-ratio: 1;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 50%;
+  content: '';
+  animation: storefront-intro-ring 2.4s ease-out both;
+}
+
+.storefront-intro::after {
+  animation-delay: 220ms;
+}
+
+.storefront-intro-content {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  flex-direction: column;
+  gap: 1rem;
+  padding: 2rem;
+  text-align: center;
+  animation: storefront-intro-arrive 700ms cubic-bezier(.2,.75,.25,1) both;
+}
+
+.storefront-intro-logo {
+  filter: drop-shadow(0 8px 24px rgba(0, 0, 0, 0.2));
+  animation: storefront-intro-logo-glow 1.8s ease-in-out infinite alternate;
+}
+
+.storefront-intro-welcome {
+  margin: 0;
+  color: #f8f4e8;
+  font-size: clamp(1rem, 2vw, 1.3rem);
+  font-weight: 650;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.storefront-intro-categories {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 0.85rem;
+  margin-top: 0.35rem;
+  color: #e7f2e9;
+  font-size: clamp(0.88rem, 1.7vw, 1rem);
+  font-weight: 550;
+  animation: storefront-intro-categories-in 650ms 260ms ease both;
+}
+
+.storefront-intro-categories span {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  white-space: nowrap;
+}
+
+.storefront-intro-categories svg { color: #facc15; }
+.storefront-intro-categories i { width: 4px; height: 4px; border-radius: 50%; background: #facc15; }
+
+@keyframes storefront-intro-arrive {
+  from { opacity: 0; transform: translateY(14px) scale(0.97); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes storefront-intro-logo-glow {
+  from { transform: scale(0.98); }
+  to { transform: scale(1.03); }
+}
+
+@keyframes storefront-intro-categories-in {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes storefront-intro-ring {
+  from { opacity: 0; transform: scale(0.72); }
+  35% { opacity: 1; }
+  to { opacity: 0; transform: scale(1.08); }
+}
+
+@keyframes storefront-intro-exit {
+  to { opacity: 0; visibility: hidden; pointer-events: none; }
+}
+
+@media (max-width: 560px) {
+  .storefront-intro-content { gap: 0.8rem; padding: 1.25rem; }
+  .storefront-intro-logo .alzino-brand-logo { transform: scale(0.82); }
+  .storefront-intro-categories { gap: 0.65rem; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .storefront-intro,
+  .storefront-intro::before,
+  .storefront-intro::after,
+  .storefront-intro-content,
+  .storefront-intro-logo,
+  .storefront-intro-categories { animation-duration: 1ms !important; animation-iteration-count: 1 !important; }
+}
+
 .storefront-root > header {
   background: rgba(255, 252, 244, 0.97) !important;
   border-bottom: 1px solid #E5DCCB !important;

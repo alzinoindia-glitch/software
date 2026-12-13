@@ -50,6 +50,7 @@ import { applySaleDiscount, getPurchaseCostBreakdown, getSalePriceBreakdown, spl
 import { findProductFromScan, STANDARD_PRODUCT_TERMS_PRESETS, normalizeProductTerms } from '../utils/productTerms';
 import { BASE_CATEGORIES, isImeiTrackedCategory, isUsedMobileProduct, normalizeProductCategory, productCategoriesMatch } from '../utils/customTaxonomy';
 import { getSupplierUnitCostBreakdown } from '../utils/supplierAccounting';
+import { getInvoiceSettlement } from '../utils/invoicePayments';
 import { getGrossSaleProfit, getInvoiceProfitSummary } from '../utils/profitAccounting';
 
 const getPosGstRate = item => {
@@ -1088,7 +1089,10 @@ export default function PosBilling({
         ? Math.max(0, Math.round((actualPaid - allocatedPaid) * 100) / 100)
         : Math.round(actualPaid * share * 100) / 100);
       allocatedPaid += groupPaid;
-      const groupDue = Math.max(0, groupGross - groupPaid);
+      // EMI balance is financed by the lender, so it is not customer Khata.
+      const settlement = getInvoiceSettlement({ total: groupGross, paid: groupPaid, financed: isEmi });
+      const groupPaidAmount = settlement.paidAmount;
+      const groupDue = settlement.balanceDue;
       const groupItems = group.items.map(item => {
         const line = groupLines.find(entry => entry.item.id === item.id);
         return { ...item, gstRate: group.isNonGst ? 0 : item.gstRate, taxable: line?.totals.taxable || 0, gstAmount: group.isNonGst ? 0 : (line?.totals.gst || 0), total: line?.totals.gross || 0 };
@@ -1108,9 +1112,10 @@ export default function PosBilling({
         sgstTotal: group.isNonGst || isInterstate ? 0 : groupGst / 2,
         igstTotal: group.isNonGst || !isInterstate ? 0 : groupGst,
         grandTotal: groupGross,
-        paidAmount: groupPaid,
+        paidAmount: groupPaidAmount,
         khataDue: groupDue,
         balanceDue: groupDue,
+        paymentStatus: settlement.paymentStatus,
         cashTendered: paymentMode === 'Cash' ? groupGross + Math.max(0, cashReceived - grandTotal) * share : null,
         changeReturned: paymentMode === 'Cash' ? Math.max(0, cashReceived - grandTotal) * share : 0,
         advancePaid: isAdvance ? groupPaid : 0,

@@ -5,13 +5,14 @@ import { parseSupplierOcrInvoiceTable, parseSupplierOcrRows, parseSupplierPdfIte
 const textItem = (str, x, y) => ({ str, transform: [1, 0, 0, 1, x, y] });
 
 test('reads Tesseract.js v7 nested blocks when converting scanned PDF OCR output', () => {
+  const y = 700;
   const line = (entries, baseline) => ({
     baseline: { y0: baseline },
     words: entries.map(([text, x]) => ({ text, bbox: { x0: x, y0: baseline - 8, x1: x + 45, y1: baseline + 8 } }))
   });
   const result = supplierPdfOcrResultToItems({ blocks: [{ paragraphs: [{ lines: [
     line([['Description', 100], ['Qty', 700], ['Rate', 800], ['Amount', 1050]], 900),
-    line([['Butterfly', 100], ['Mixer', 200], ['2', 700], ['1,705.00', 800], ['3,410.00', 1050]], 700)
+    line([['Butterfly', 100], ['Mixer', 200], ['2', 700], ['1,705.00', 800], ['3,410.00', 1050]], y)
   ] }] }] }, { height: 1000 }, 1);
   const parsed = parseSupplierOcrRows([result]);
   assert.equal(parsed.length, 1);
@@ -186,6 +187,50 @@ test('maps OCR canvas word bounds into PDF text-item coordinates', () => {
   assert.equal(item.str, 'Camera');
   assert.equal(item.transform[4], 40);
   assert.equal(item.transform[5], 347.5);
+  assert.equal(item.isOcrWord, true);
+});
+
+test('joins OCR words with uneven boxes and recognizes quantity before PCS unit text', () => {
+  const words = [
+    { text: 'Mixer', bbox: { x0: 40, y0: 275, x1: 90, y1: 320 } },
+    { text: 'Grinder', bbox: { x0: 100, y0: 280, x1: 170, y1: 310 } },
+    { text: '2', bbox: { x0: 300, y0: 285, x1: 310, y1: 315 } },
+    { text: 'PCS', bbox: { x0: 320, y0: 280, x1: 350, y1: 310 } },
+    { text: '100', bbox: { x0: 400, y0: 275, x1: 430, y1: 320 } },
+    { text: '200', bbox: { x0: 500, y0: 280, x1: 530, y1: 310 } }
+  ];
+  const ocrPage = supplierPdfOcrWordsToItems(words, { height: 1000 }, 2);
+  const lines = parseSupplierOcrRows([ocrPage]);
+  assert.equal(lines.length, 1);
+  assert.equal(lines[0].name, 'Mixer Grinder');
+  assert.equal(lines[0].quantity, 2);
+  assert.equal(lines[0].unitCost, 100);
+});
+
+test('extracts supplier invoice items with serial numbers, HSN, GST columns and unit quantities', () => {
+  const words = [
+    { text: '1', bbox: { x0: 24, y0: 1260, x1: 34, y1: 1290 } },
+    { text: 'PESTLE', bbox: { x0: 90, y0: 1250, x1: 155, y1: 1295 } },
+    { text: '-4J', bbox: { x0: 162, y0: 1258, x1: 190, y1: 1288 } },
+    { text: '750W', bbox: { x0: 198, y0: 1255, x1: 245, y1: 1290 } },
+    { text: '85094090', bbox: { x0: 510, y0: 1255, x1: 590, y1: 1290 } },
+    { text: '2', bbox: { x0: 820, y0: 1255, x1: 835, y1: 1290 } },
+    { text: 'PCS', bbox: { x0: 840, y0: 1255, x1: 880, y1: 1290 } },
+    { text: '3,667.00', bbox: { x0: 900, y0: 1255, x1: 980, y1: 1290 } },
+    { text: '1,118.75', bbox: { x0: 1080, y0: 1255, x1: 1160, y1: 1290 } },
+    { text: '(18%)', bbox: { x0: 1170, y0: 1255, x1: 1220, y1: 1290 } },
+    { text: '7,334.00', bbox: { x0: 1300, y0: 1255, x1: 1380, y1: 1290 } }
+  ];
+  const items = supplierPdfOcrWordsToItems(words, { height: 1400 }, 3, [{ words, baseline: { y0: 1260 } }]);
+  const lines = parseSupplierOcrRows([items]);
+  assert.equal(lines.length, 1);
+  assert.equal(lines[0].name, 'PESTLE -4J 750W');
+  assert.equal(lines[0].hsn, '85094090');
+  assert.equal(lines[0].quantity, 2);
+  assert.equal(lines[0].unitCost, 3667);
+  assert.equal(lines[0].gstRate, 18);
+  assert.equal(lines[0].unitCostIncludesGst, true);
+  assert.equal(new Set(items.map(item => item.transform[5])).size, 1);
 });
 
 test('recovers all 19 rows and 45 units from the Vijay Enterprises invoice table layout', () => {
@@ -292,7 +337,6 @@ test('recovers OCR numeric rows when the quantity baseline has no description wo
   assert.equal(recovered[0].unitCost, 1705);
   assert.equal(recovered[0].gstRate, 5);
 });
-
 
 test('recovers product rows from OCR when an invoice table header is unreadable', () => {
   const ocrPage = [

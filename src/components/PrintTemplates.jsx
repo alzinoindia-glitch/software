@@ -1280,7 +1280,7 @@ export default function PrintTemplates({
                 <span>₹{(printData.openingCash || 0).toLocaleString()}</span>
               </div>
               <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                <span>(+) Cash Sales (POS):</span>
+                <span>(+) Cash Receipts:</span>
                 <span>+₹{(printData.todayCashSales || 0).toLocaleString()}</span>
               </div>
               <div style={{ display: 'flex', justifyContent: 'space-between' }}>
@@ -1290,6 +1290,10 @@ export default function PrintTemplates({
               <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                 <span>(-) Used Mobiles Payout:</span>
                 <span>-₹{(printData.todayUsedPhonePayouts || 0).toLocaleString()}</span>
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                <span>(-) Supplier Cash Payments:</span>
+                <span>-₹{(printData.todaySupplierCashPayments || 0).toLocaleString()}</span>
               </div>
               <div style={{ borderTop: '1px solid #000', marginTop: '1.5mm', paddingTop: '1.5mm', display: 'flex', justifyContent: 'space-between', fontWeight: 'bold' }}>
                 <span>EXPECTED DRAWER CASH:</span>

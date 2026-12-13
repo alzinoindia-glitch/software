@@ -137,6 +137,7 @@ export default function InventoryManager({
   onClearInitialSearchTerm,
   onOpenUsedMobileIntake
 }) {
+  const canViewSupplierCosts = role === 'admin' || role === 'cashier';
   // View mode: 'cards' | 'table'
   const [viewMode, setViewMode] = useState('cards');
 
@@ -1685,7 +1686,7 @@ export default function InventoryManager({
 
                 {(item.supplierId || item.supplierPurchases?.length > 0) && (
                   <>
-                    {role === 'admin' && supplierName && supplierPrice > 0 && <div style={{ fontSize: '0.7rem', color: 'var(--text-secondary)' }}><strong>Latest supplier:</strong> {supplierName} · <strong>₹{supplierPrice.toLocaleString('en-IN')}</strong> / unit</div>}
+                    {canViewSupplierCosts && supplierName && supplierPrice > 0 && <div style={{ fontSize: '0.7rem', color: 'var(--text-secondary)' }}><strong>Latest supplier:</strong> {supplierName} · <strong>₹{supplierPrice.toLocaleString('en-IN')}</strong> / unit</div>}
                     <button type="button" onClick={() => setSupplierHistoryItem(item)} className="btn-outline" style={{ alignSelf: 'flex-start', display: 'inline-flex', alignItems: 'center', gap: '0.35rem', padding: '0.25rem 0.5rem', fontSize: '0.7rem' }}>
                       <Truck size={12} /> {item.supplierPurchases?.length ? `Supplier history (${item.supplierPurchases.length})` : 'Supplier details'}
                     </button>
@@ -1782,7 +1783,7 @@ export default function InventoryManager({
                   )}
                 </div>
 
-                {role === 'admin' && supplierPrice > 0 && (
+                {canViewSupplierCosts && supplierPrice > 0 && (
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem', fontSize: '0.72rem', color: 'var(--text-secondary)' }}>
                     <span style={{ fontWeight: 700 }}>Supplier price</span>
                     <span style={{ fontWeight: 800, color: 'var(--text-primary)' }}>₹{supplierPrice.toLocaleString()}{supplierName ? ` · ${supplierName}` : ''}</span>
@@ -2026,7 +2027,7 @@ export default function InventoryManager({
                       </div>
                     </td>
 
-                    {role === 'admin' && (
+                    {canViewSupplierCosts && (
                       <td style={{ padding: '0.65rem 0.85rem', whiteSpace: 'nowrap' }}>
                         {supplierPrice > 0 ? (
                           <div style={{ display: 'flex', flexDirection: 'column', gap: '0.12rem' }}>
@@ -3791,7 +3792,7 @@ export default function InventoryManager({
                   <strong>{supplier?.name || purchase.supplierName || 'Supplier'}</strong><span>{supplier?.phone || '—'}{supplier?.city ? ` · ${supplier.city}` : ''}</span>
                   <span>Bill: {purchase.invoiceNumber || bill?.invoiceNumber || '—'}</span><span>Date: {purchase.date || bill?.date || '—'}</span>
                   <span>Received: {billLine?.quantity || purchase.quantity || '—'} pcs</span>
-                  {role === 'admin' && <span>Unit cost: ₹{Number(billLine?.unitCost || purchase.unitCost || 0).toLocaleString()}</span>}
+                  {canViewSupplierCosts && <span>Unit cost: ₹{Number(billLine?.unitCost || purchase.unitCost || 0).toLocaleString()}</span>}
                   {bill?.attachment && <button type="button" className="btn-outline" onClick={() => openSupplierBillDocument(bill.attachment)} style={{ gridColumn: '1 / -1', justifySelf: 'start', padding: '0.3rem 0.55rem' }}><FileCheck size={13} /> Open bill file</button>}
                 </div>;
               })}
