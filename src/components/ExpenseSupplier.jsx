@@ -1181,7 +1181,7 @@ export default function ExpenseSupplier({
     const lines = bill.lines?.length ? bill.lines : [{ productId: bill.productId, productName: bill.productName || 'Stock item', quantity: bill.quantity, unitCost: bill.unitCost }];
     const rows = new Map();
     lines.forEach(line => {
-      const product = findHistoricalBillProductMatch(line, inventory)?.product || inventory.find(item => String(item.id) === String(line.productId));
+      const product = findHistoricalBillProductMatch(line, inventory)?.product || inventory.find(item => String(item.id) === String(line.productId)) || findMatchingInventoryVariant(inventory, { name: line.productName }) || findSupplierAliasMatch(inventory, selectedSupplier?.id, line.productName);
       const key = String(product?.id || line.productId || `name:${line.productName || line.lineId}`);
       const quantity = Number(line.quantity || 0);
       const unitCost = Number(line.unitCostEntered ?? line.unitCost ?? (quantity ? Number(line.totalAmount || 0) / quantity : 0));
