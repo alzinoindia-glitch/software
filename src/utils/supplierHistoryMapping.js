@@ -438,17 +438,23 @@ export const recoverUnlinkedHistoricalSupplierLines = ({ inventory = [], supplie
           String(purchase.billId || '') === String(bill.id)
             ? { ...purchase, reconciledSoldQuantity: soldQuantity }
             : purchase);
+        const billPurchases = (product.supplierPurchases || []).filter(purchase => String(purchase.billId || '') === String(bill.id));
+        const isRecoveredProduct = billPurchases.some(purchase => purchase.source === 'automatic-historical-bill-recovery');
+        const reconciledStock = isRecoveredProduct
+          ? remainingStock
+          : Math.max(0, Number(product.stock || 0) - newlyAccountedSold);
         const nextProduct = {
           ...product,
-          stock: Math.max(0, Number(product.stock || 0) - newlyAccountedSold),
+          stock: reconciledStock,
           supplierPurchases: nextPurchases,
           units,
-          locations: (product.locations || []).map(location => ({ ...location, qty: Math.max(0, Number(product.stock || 0) - newlyAccountedSold) })),
-          ...(Number(product.stock || 0) - newlyAccountedSold > 0 && product.status === 'Sold' ? { status: 'Active' } : {})
+          locations: (product.locations || []).map(location => ({ ...location, qty: reconciledStock })),
+          ...(reconciledStock > 0 && product.status === 'Sold' ? { status: 'Active' } : {})
         };
-        if (newlyAccountedSold || newlyLinked || units.some((unit, index) => unit !== product.units?.[index])) {
+        const reconciliationChanged = soldQuantity !== previouslyReconciled;
+        if (reconciledStock !== Number(product.stock || 0) || newlyLinked || reconciliationChanged || units.some((unit, index) => unit !== product.units?.[index])) {
           nextInventory = nextInventory.map((item, index) => index === productIndex ? nextProduct : item);
-          if (newlyAccountedSold || units.some((unit, index) => unit !== product.units?.[index])) stockAdjustedCount += 1;
+          if (reconciledStock !== Number(product.stock || 0) || reconciliationChanged || units.some((unit, index) => unit !== product.units?.[index])) stockAdjustedCount += 1;
         }
         if (newlyLinked) {
           nextInvoices = nextInvoices.map((invoice, invoiceIndex) => {
