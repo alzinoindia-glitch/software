@@ -135,3 +135,31 @@ test('recovery creates one unpublished product, links exact later sales, and kee
   assert.equal(repeated.inventory[0].stock, 2);
   assert.equal(repeated.invoices[0].items[0].supplierAllocations.length, 1);
 });
+
+test('recovery reconciles already-created recovered items with a clear one-character sales typo', () => {
+  const productId = 'REC-B37-L1';
+  const suppliers = [{ id: 'S1', name: 'Vijay Enterprises', purchaseBills: [{
+    id: 'B37', date: '2026-12-10', lines: [{ lineId: 'L1', productId, productName: 'Butterfly Rhino 500W', quantity: 4, unitCost: 2150 }]
+  }] }];
+  const inventory = [{
+    id: productId, name: 'Butterfly Rhino 500W', stock: 4,
+    supplierPurchases: [{ supplierId: 'S1', billId: 'B37', quantity: 4, source: 'automatic-historical-bill-recovery' }],
+    units: Array.from({ length: 4 }, (_, index) => ({ unitId: `U${index + 1}`, supplierBillId: 'B37', status: 'In Stock' }))
+  }];
+  const invoices = [1, 2].map((number) => ({
+    invoiceNo: `ALZ-${number}`, date: '2026-12-13', grandTotal: 2400,
+    items: [{ id: `OLD-${number}`, name: 'Btterfly Rhino 500W', qty: 1, rate: 2400 }]
+  }));
+  const result = recoverUnlinkedHistoricalSupplierLines({ inventory, suppliers, invoices });
+  assert.equal(result.inventory[0].stock, 2);
+  assert.deepEqual(result.inventory[0].units.map(unit => unit.status), ['Sold', 'Sold', 'In Stock', 'In Stock']);
+  assert.equal(result.linkedSalesCount, 2);
+  assert.equal(result.invoices[0].items[0].productId, productId);
+  assert.equal(result.invoices[1].items[0].supplierAllocations[0].quantity, 1);
+  assert.equal(result.invoices[0].grandTotal, 2400);
+
+  const repeated = recoverUnlinkedHistoricalSupplierLines(result);
+  assert.equal(repeated.inventory[0].stock, 2);
+  assert.equal(repeated.linkedSalesCount, 0);
+  assert.equal(repeated.invoices[0].items[0].supplierAllocations.length, 1);
+});
