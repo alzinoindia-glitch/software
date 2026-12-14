@@ -251,6 +251,7 @@ export const recoverUnlinkedHistoricalSupplierLines = ({ inventory = [], supplie
   let nextInvoices = invoices;
   let createdCount = 0;
   let linkedSalesCount = 0;
+  let stockAdjustedCount = 0;
 
   for (const supplier of nextSuppliers) {
     for (const bill of supplier.purchaseBills || []) {
@@ -438,6 +439,7 @@ export const recoverUnlinkedHistoricalSupplierLines = ({ inventory = [], supplie
         };
         if (remainingStock !== Number(product.stock || 0) || newlyLinked || units.some((unit, index) => unit !== product.units?.[index])) {
           nextInventory = nextInventory.map((item, index) => index === productIndex ? nextProduct : item);
+          if (remainingStock !== Number(product.stock || 0) || units.some((unit, index) => unit !== product.units?.[index])) stockAdjustedCount += 1;
         }
         if (newlyLinked) {
           nextInvoices = nextInvoices.map((invoice, invoiceIndex) => {
@@ -466,5 +468,5 @@ export const recoverUnlinkedHistoricalSupplierLines = ({ inventory = [], supplie
       }
     }
   }
-  return { inventory: nextInventory, suppliers: nextSuppliers, invoices: nextInvoices, createdCount, linkedSalesCount };
+  return { inventory: nextInventory, suppliers: nextSuppliers, invoices: nextInvoices, createdCount, linkedSalesCount, stockAdjustedCount };
 };
