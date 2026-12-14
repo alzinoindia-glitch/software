@@ -27,7 +27,9 @@ import {
   RefreshCw,
   QrCode,
   Download,
-  Layers
+  Layers,
+  Eye,
+  EyeOff
 } from 'lucide-react';
 const MarketPriceCompareModal = lazy(() => import('./MarketPriceCompareModal'));
 import { ProductImagePicker, ProductImageViewer } from './ProductImages';
@@ -68,6 +70,7 @@ import { getSupplierBillDocument } from '../utils/supplierBillStore';
 import { getPurchaseCostBreakdown } from '../utils/gstPricing';
 import { findMatchingInventoryVariant } from '../utils/inventoryVariantMatch';
 import { findDuplicateSupplier, normalizeSupplierPhone, validateSupplierDetails } from '../utils/supplierIdentity';
+import { getProductSellingPrice, isProductEligibleForStorefront } from '../utils/storefrontProductRules';
 
 export const MOBILE_BRANDS = BASE_MOBILE_BRANDS;
 export const APPLIANCE_BRANDS = BASE_APPLIANCE_BRANDS;
@@ -449,6 +452,23 @@ export default function InventoryManager({
     }
   };
 
+  const toggleStorefrontVisibility = item => {
+    if (role !== 'admin') return;
+    const currentlyVisible = isProductEligibleForStorefront(item);
+    if (!currentlyVisible && ((Number(item.stock) || 0) <= 0 || getProductSellingPrice(item) <= 0 || item.status === 'Archived')) {
+      alert((Number(item.stock) || 0) <= 0
+        ? 'Add stock before showing this product on alzino.shop.'
+        : item.status === 'Archived'
+          ? 'Restore this product before showing it on alzino.shop.'
+          : 'Add a selling price before showing this product on alzino.shop.');
+      if (item.status !== 'Archived') openEditModal(item);
+      return;
+    }
+    setInventory(previous => previous.map(product => String(product.id) === String(item.id)
+      ? { ...product, isPublished: !currentlyVisible, storefrontVisibilitySet: true }
+      : product));
+  };
+
   const handleAddSupplierFromProduct = event => {
     event.preventDefault();
     if (role !== 'admin') return alert('Only an admin can add supplier records.');
@@ -671,7 +691,7 @@ export default function InventoryManager({
       warranty: item.warranty || '',
       termsAndConditions: normalizeProductTerms(item.termsAndConditions || item.terms),
       receivedDate: item.receivedDate || (item.createdAt ? item.createdAt.split('T')[0] : getLocalDateString()),
-      isPublished: item.isPublished !== false,
+      isPublished: item.storefrontVisibilitySet === true ? item.isPublished !== false : true,
       supplierId: item.supplierId || '',
     });
     setCustomTermInput('');
@@ -1015,6 +1035,7 @@ export default function InventoryManager({
             termsAndConditions: normalizeProductTerms(formData.termsAndConditions),
             receivedDate: formData.receivedDate || editingItem.receivedDate || getLocalDateString(),
             isPublished: Boolean(formData.isPublished),
+            storefrontVisibilitySet: true,
             offer: editingItem.offer,
             createdAt: editingItem.createdAt || new Date().toISOString(),
             images: imagesMeta,
@@ -1104,6 +1125,7 @@ export default function InventoryManager({
         termsAndConditions: normalizeProductTerms(formData.termsAndConditions),
         receivedDate: formData.receivedDate || getLocalDateString(),
         isPublished: Boolean(formData.isPublished),
+        storefrontVisibilitySet: true,
         createdAt: new Date().toISOString(),
         images: imagesMeta,
         status: 'Active',
@@ -1620,9 +1642,14 @@ export default function InventoryManager({
                 }}>
                   {item.name}
                 </div>
-                {item.isPublished === false && (
+                {item.storefrontVisibilitySet === true && item.isPublished === false && (
                   <span style={{ alignSelf: 'flex-start', fontSize: '0.66rem', fontWeight: 800, color: 'var(--status-amber)', background: 'var(--status-amber-bg)', padding: '0.12rem 0.45rem', borderRadius: '999px' }}>
-                    Not on storefront · verify details
+                    Hidden from alzino.shop
+                  </span>
+                )}
+                {getProductSellingPrice(item) <= 0 && Number(item.stock) > 0 && (
+                  <span style={{ alignSelf: 'flex-start', fontSize: '0.66rem', fontWeight: 800, color: 'var(--status-amber)', background: 'var(--status-amber-bg)', padding: '0.12rem 0.45rem', borderRadius: '999px' }}>
+                    Add price to list
                   </span>
                 )}
 
@@ -1871,6 +1898,15 @@ export default function InventoryManager({
                   {role === 'admin' && (
                     <>
                       <button
+                        type="button"
+                        onClick={() => toggleStorefrontVisibility(item)}
+                        style={{ padding: '0.45rem', borderRadius: '6px', background: 'var(--bg-main)', border: '1px solid var(--border-color)', color: isProductEligibleForStorefront(item) ? 'var(--accent-primary)' : 'var(--text-secondary)', cursor: 'pointer' }}
+                        title={isProductEligibleForStorefront(item) ? 'Hide from alzino.shop' : 'Show on alzino.shop'}
+                        aria-label={`${isProductEligibleForStorefront(item) ? 'Hide from' : 'Show on'} alzino.shop: ${item.name}`}
+                      >
+                        {isProductEligibleForStorefront(item) ? <Eye size={14} /> : <EyeOff size={14} />}
+                      </button>
+                      <button
                         onClick={() => openEditModal(item)}
                         style={{
                           padding: '0.45rem',
@@ -1943,7 +1979,8 @@ export default function InventoryManager({
                     <td style={{ padding: '0.65rem 0.85rem' }}>
                       <div style={{ fontWeight: 800, color: 'var(--text-primary)' }}>{item.name}</div>
                       <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', marginTop: '0.15rem', flexWrap: 'wrap' }}>
-                        {item.isPublished === false && <span style={{ fontSize: '0.62rem', fontWeight: 800, color: 'var(--status-amber)', background: 'var(--status-amber-bg)', padding: '0.1rem 0.35rem', borderRadius: '999px' }}>Not on storefront</span>}
+                        {item.storefrontVisibilitySet === true && item.isPublished === false && <span style={{ fontSize: '0.62rem', fontWeight: 800, color: 'var(--status-amber)', background: 'var(--status-amber-bg)', padding: '0.1rem 0.35rem', borderRadius: '999px' }}>Hidden online</span>}
+                        {getProductSellingPrice(item) <= 0 && stock > 0 && <span style={{ fontSize: '0.62rem', fontWeight: 800, color: 'var(--status-amber)', background: 'var(--status-amber-bg)', padding: '0.1rem 0.35rem', borderRadius: '999px' }}>Add price to list</span>}
                         <span style={{ fontSize: '0.68rem', color: 'var(--accent-primary)', fontFamily: 'var(--font-mono)' }}>
                           {item.brand || 'BRAND TO VERIFY'}
                         </span>
@@ -2096,6 +2133,16 @@ export default function InventoryManager({
                         </button>
                         {role === 'admin' && (
                           <>
+                            <button
+                              type="button"
+                              onClick={() => toggleStorefrontVisibility(item)}
+                              className="btn-secondary"
+                              style={{ padding: '0.28rem 0.45rem', color: isProductEligibleForStorefront(item) ? 'var(--accent-primary)' : 'var(--text-secondary)' }}
+                              title={isProductEligibleForStorefront(item) ? 'Hide from alzino.shop' : 'Show on alzino.shop'}
+                              aria-label={`${isProductEligibleForStorefront(item) ? 'Hide from' : 'Show on'} alzino.shop: ${item.name}`}
+                            >
+                              {isProductEligibleForStorefront(item) ? <Eye size={13} /> : <EyeOff size={13} />}
+                            </button>
                             <button
                               onClick={() => openEditModal(item)}
                               className="btn-secondary"
@@ -2798,8 +2845,8 @@ export default function InventoryManager({
                   style={{ marginTop: '0.15rem' }}
                 />
                 <span>
-                  <strong style={{ display: 'block', fontSize: '0.76rem' }}>Show on storefront</strong>
-                  <span style={{ fontSize: '0.68rem', color: 'var(--text-muted)' }}>Publish after confirming the product, selling price, stock and photo.</span>
+                  <strong style={{ display: 'block', fontSize: '0.76rem' }}>Show on alzino.shop</strong>
+                  <span style={{ fontSize: '0.68rem', color: 'var(--text-muted)' }}>In-stock products with a selling price are shown by default. Turn this off to hide this product.</span>
                 </span>
               </label>
 
