@@ -26,7 +26,7 @@ import { findSupplierIntakeMatch } from '../utils/supplierIntakeMatching';
 import { parseSupplierOcrInvoiceTable, parseSupplierPdfPages, supplierPdfOcrResultToItems } from '../utils/supplierPdfParser';
 import { getSupplierLineIdentifiers, normalizeSupplierLineIdentifiers, parseSupplierIdentifierList, validateSupplierLineIdentifiers } from '../utils/supplierIdentifiers';
 import { findDuplicateSupplier, normalizeSupplierName, normalizeSupplierPhone, validateSupplierDetails } from '../utils/supplierIdentity';
-import { autoMapHistoricalSupplierBillLines, findHistoricalBillProductMatch, mapHistoricalSupplierBillLines, recoverUnlinkedHistoricalSupplierLines, suggestHistoricalBillProductMappings } from '../utils/supplierHistoryMapping';
+import { findHistoricalBillProductMatch, mapHistoricalSupplierBillLines, suggestHistoricalBillProductMappings } from '../utils/supplierHistoryMapping';
 import { compressImageFile, saveProductImage } from '../utils/productImageStore';
 import { buildProductScanUrl } from '../utils/productTerms';
 
@@ -205,16 +205,6 @@ export default function ExpenseSupplier({
 }) {
   const [activeSubTab, setActiveSubTab] = useState(initialSubTab); // expenses | suppliers
 
-  useEffect(() => {
-    if (role !== 'admin' || !inventory.length || !suppliers.length) return;
-    const mapped = autoMapHistoricalSupplierBillLines({ inventory, suppliers });
-    const recovered = recoverUnlinkedHistoricalSupplierLines({ inventory: mapped.inventory, suppliers: mapped.suppliers, invoices });
-    if (!mapped.mappedCount && !recovered.createdCount && !recovered.linkedSalesCount && !recovered.stockAdjustedCount) return;
-    setInventory(recovered.inventory);
-    setSuppliers(recovered.suppliers);
-    if (recovered.linkedSalesCount && typeof setInvoices === 'function') setInvoices(recovered.invoices);
-  }, [inventory, suppliers, invoices, role, setInventory, setSuppliers, setInvoices]);
-  
   // Expense form state
   const [showExpenseModal, setShowExpenseModal] = useState(false);
   const [expCategory, setExpCategory] = useState('Tea & Refreshments');
@@ -1128,7 +1118,8 @@ export default function ExpenseSupplier({
     ...inwardItems.map(line => line.newProductCategory).filter(category => category && category !== '__add_custom__')
   ])].sort((a, b) => a.localeCompare(b));
   const getSupplierLinkedStock = supplierId => inventory.reduce((sum, product) => {
-    const sourcedUnits = (product.units || []).filter(unit => String(unit.supplierId || '') === String(supplierId)).length;
+    const sourcedUnits = (product.units || []).filter(unit => String(unit.supplierId || '') === String(supplierId)
+      && !['sold', 'returned', 'removed'].includes(String(unit.status || '').toLowerCase())).length;
     if (sourcedUnits) return sum + sourcedUnits;
     const sourceIds = [...new Set([...(product.supplierPurchases || []).map(purchase => purchase.supplierId), product.supplierId].filter(Boolean).map(String))];
     const hasVerifiedReceipt = String(product.supplierId || '') === String(supplierId)

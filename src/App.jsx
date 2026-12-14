@@ -24,6 +24,7 @@ import { findProductFromScan, STANDARD_PRODUCT_TERMS_PRESETS, normalizeProductTe
 import { applyCustomTaxonomy, applyCustomTechnicians, getCustomTaxonomy, getCustomTechnicians } from './utils/customTaxonomy';
 import { mergeCloudPayloads } from './utils/mergeCloudPayloads';
 import { recoverSupplierProfilesFromInventory } from './utils/supplierIdentity';
+import { autoMapHistoricalSupplierBillLines, recoverUnlinkedHistoricalSupplierLines } from './utils/supplierHistoryMapping';
 import { getCloudSyncMessage } from './utils/cloudSyncMessages';
 import { loadCloudRecoveryDrafts, persistCloudRecoveryDraftWithFallback } from './utils/cloudRecovery';
 import { saveToSsdIndexedDb } from './utils/syncAndStorageEngine';
@@ -448,6 +449,20 @@ export default function App() {
     setStorageData('SUPPLIERS', suppliers); 
     if (cloudHydrated) pushCollectionToCloud('SUPPLIERS', suppliers);
   }, [suppliers, cloudHydrated]);
+
+  // Reconcile saved supplier receipts only after the authoritative cloud
+  // snapshot has loaded. Keeping this at the app level ensures the recovery
+  // also runs when the admin opens inventory first, and avoids applying a
+  // migration to temporary local starter data before cloud hydration.
+  useEffect(() => {
+    if (!cloudHydrated || role !== 'admin' || !inventory.length || !suppliers.length) return;
+    const mapped = autoMapHistoricalSupplierBillLines({ inventory, suppliers });
+    const recovered = recoverUnlinkedHistoricalSupplierLines({ inventory: mapped.inventory, suppliers: mapped.suppliers, invoices });
+    if (!mapped.mappedCount && !recovered.createdCount && !recovered.linkedSalesCount && !recovered.stockAdjustedCount) return;
+    setInventory(recovered.inventory);
+    setSuppliers(recovered.suppliers);
+    if (recovered.linkedSalesCount) setInvoices(recovered.invoices);
+  }, [cloudHydrated, role, inventory, suppliers, invoices]);
 
   // Supplier directory payloads can be lost independently of inventory. Keep
   // supplier names still referenced by stock visible in the directory and
