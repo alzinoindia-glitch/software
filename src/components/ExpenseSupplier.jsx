@@ -209,7 +209,7 @@ export default function ExpenseSupplier({
     if (role !== 'admin' || !inventory.length || !suppliers.length) return;
     const mapped = autoMapHistoricalSupplierBillLines({ inventory, suppliers });
     const recovered = recoverUnlinkedHistoricalSupplierLines({ inventory: mapped.inventory, suppliers: mapped.suppliers, invoices });
-    if (!mapped.mappedCount && !recovered.createdCount && !recovered.linkedSalesCount) return;
+    if (!mapped.mappedCount && !recovered.createdCount && !recovered.linkedSalesCount && !recovered.stockAdjustedCount) return;
     setInventory(recovered.inventory);
     setSuppliers(recovered.suppliers);
     if (recovered.linkedSalesCount && typeof setInvoices === 'function') setInvoices(recovered.invoices);
