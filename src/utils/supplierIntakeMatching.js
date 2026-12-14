@@ -66,9 +66,10 @@ const productHasSameCost = (product, candidate) => {
 };
 
 /**
- * Auto-match only when product identity and purchase cost both agree. A cost
- * change or ambiguous duplicate stays a separate product so its cost, stock,
- * serials and selling price remain independently traceable.
+ * Reuse a unique matching inventory product even when its buy cost changes.
+ * A purchase-cost change belongs in supplier purchase history; it must not
+ * erase the owner's retail price or create a duplicate SKU. When multiple
+ * same-identity variants exist, use an exact cost match to disambiguate them.
  */
 export function findSupplierIntakeMatch(inventory, candidate, supplierId) {
   const sourceName = candidate?.name || candidate?.productName;
@@ -76,6 +77,7 @@ export function findSupplierIntakeMatch(inventory, candidate, supplierId) {
 
   const identityMatches = (inventory || []).filter(product => hasSameProductIdentity(product, { ...candidate, name: sourceName }, supplierId));
   if (!identityMatches.length) return null;
+  if (identityMatches.length === 1) return identityMatches[0];
 
   const costMatches = identityMatches.filter(product => {
     const supplierPurchases = (product.supplierPurchases || []).filter(purchase =>
