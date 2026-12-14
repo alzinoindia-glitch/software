@@ -57,3 +57,17 @@ export function getProductSellingPrice(product, fallback = 0) {
     fallback
   );
 }
+
+// Older supplier imports stored `isPublished: false` as a default. Preserve
+// admin choices made with the visibility control, while making eligible legacy
+// stock visible by default.
+export function isProductHiddenFromStorefront(product) {
+  return product?.storefrontVisibilitySet === true && product?.isPublished === false;
+}
+
+export function isProductEligibleForStorefront(product) {
+  return (Number(product?.stock) || 0) > 0 &&
+    getProductSellingPrice(product) > 0 &&
+    !isProductHiddenFromStorefront(product) &&
+    product?.status !== 'Archived';
+}

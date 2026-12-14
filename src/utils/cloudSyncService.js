@@ -2,7 +2,7 @@ import { getSupabaseClient, isSupabaseConfigured } from './supabaseClient';
 import { getAuthenticatorIdentity } from './authenticatorSession';
 import { clearSsdIndexedDb } from './syncAndStorageEngine';
 import { clearAllProductImages, syncAllProductImagesToCloud, getPublishedProductImageUrls, getPublicProductImageUrlFromSignedUrl } from './productImageStore';
-import { getProductSellingPrice } from './storefrontProductRules';
+import { getProductSellingPrice, isProductEligibleForStorefront } from './storefrontProductRules';
 import { sanitizePublicSpecifications } from './productSpecifications';
 import { resolveCloudSnapshot } from './cloudSyncSnapshot';
 import { prepareCloudOverwriteWithFallback } from './cloudRecovery';
@@ -274,7 +274,7 @@ export const syncPublishedCatalog = (inventory = []) => {
           specifications,
           description: String(item.description || '').trim() || null,
           offer_text: item.offer?.label || item.offerText || null,
-          is_published: stock > 0 && sellPrice > 0 && item.isPublished !== false && item.status !== 'Archived',
+          is_published: isProductEligibleForStorefront(item),
           updated_at: new Date().toISOString()
         };
       });
