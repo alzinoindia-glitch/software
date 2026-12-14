@@ -164,6 +164,30 @@ test('recovery reconciles already-created recovered items with a clear one-chara
   assert.equal(repeated.invoices[0].items[0].supplierAllocations.length, 1);
 });
 
+test('recovery reconciles sales against an existing manually added inventory product', () => {
+  const suppliers = [{ id: 'S1', name: 'Vijay Enterprises', purchaseBills: [{
+    id: 'B37', date: '2026-12-10', lines: [{ lineId: 'L1', productId: 'MANUAL-1', productName: 'Butterfly Rhino 500W', quantity: 4, unitCost: 2150 }]
+  }] }];
+  const inventory = [{
+    id: 'MANUAL-1', name: 'Butterfly Rhino 500W', stock: 4,
+    supplierPurchases: [{ supplierId: 'S1', billId: 'B37', quantity: 4, source: 'historical-bill-mapping', historyOnly: true }],
+    units: []
+  }];
+  const invoices = [1, 2].map(number => ({ date: '2026-12-13', grandTotal: 2400, items: [{
+    id: 'MANUAL-1', productId: 'MANUAL-1', name: 'Btterfly Rhino 500W', qty: 1
+  }] }));
+  const result = recoverUnlinkedHistoricalSupplierLines({ inventory, suppliers, invoices });
+  assert.equal(result.inventory[0].stock, 2);
+  assert.equal(result.inventory[0].supplierPurchases[0].reconciledSoldQuantity, 2);
+  assert.equal(result.linkedSalesCount, 2);
+  assert.equal(result.invoices[0].items[0].supplierAllocations[0].quantity, 1);
+
+  const repeated = recoverUnlinkedHistoricalSupplierLines(result);
+  assert.equal(repeated.inventory[0].stock, 2);
+  assert.equal(repeated.inventory[0].supplierPurchases[0].reconciledSoldQuantity, 2);
+  assert.equal(repeated.linkedSalesCount, 0);
+});
+
 test('recovery repairs stock even when sales were linked before the sold units were marked', () => {
   const productId = 'REC-B37-L1';
   const suppliers = [{ id: 'S1', name: 'Vijay Enterprises', purchaseBills: [{

@@ -336,7 +336,8 @@ export const recoverUnlinkedHistoricalSupplierLines = ({ inventory = [], supplie
             supplierProductName: line.supplierProductName || productName,
             billId: String(bill.id), invoiceNumber: bill.invoiceNumber || '', date: bill.date || '',
             quantity, unitCost: cost.gross, unitCostEntered: unitCost, unitCostIncludesGst: includesGst,
-            gstRate, sourceLineId: lineId, source: 'automatic-historical-bill-recovery'
+            gstRate, sourceLineId: lineId, source: 'automatic-historical-bill-recovery',
+            reconciledSoldQuantity: soldUnitsAdded
           }]
         };
         nextInventory = [product, ...nextInventory];
@@ -390,8 +391,7 @@ export const recoverUnlinkedHistoricalSupplierLines = ({ inventory = [], supplie
       for (const line of bill.lines || []) {
         const productId = String(line.productId || '');
         const productIndex = nextInventory.findIndex(product => String(product.id) === productId
-          && (product.supplierPurchases || []).some(purchase => String(purchase.billId || '') === String(bill.id)
-            && purchase.source === 'automatic-historical-bill-recovery'));
+          && (product.supplierPurchases || []).some(purchase => String(purchase.billId || '') === String(bill.id)));
         if (productIndex < 0) continue;
         const product = nextInventory[productIndex];
         const quantity = Math.max(0, Math.floor(Number(line.quantity) || 0));
@@ -430,16 +430,25 @@ export const recoverUnlinkedHistoricalSupplierLines = ({ inventory = [], supplie
           markSold -= 1;
           return { ...unit, status: 'Sold' };
         });
+        const previouslyReconciled = Math.max(0, Math.floor(Number((product.supplierPurchases || [])
+          .filter(purchase => String(purchase.billId || '') === String(bill.id))
+          .reduce((sum, purchase) => sum + (Number(purchase.reconciledSoldQuantity) || 0), 0)) || 0));
+        const newlyAccountedSold = Math.max(0, soldQuantity - previouslyReconciled);
+        const nextPurchases = (product.supplierPurchases || []).map(purchase =>
+          String(purchase.billId || '') === String(bill.id)
+            ? { ...purchase, reconciledSoldQuantity: soldQuantity }
+            : purchase);
         const nextProduct = {
           ...product,
-          stock: remainingStock,
+          stock: Math.max(0, Number(product.stock || 0) - newlyAccountedSold),
+          supplierPurchases: nextPurchases,
           units,
-          locations: (product.locations || []).map(location => ({ ...location, qty: remainingStock })),
-          ...(remainingStock > 0 && product.status === 'Sold' ? { status: 'Active' } : {})
+          locations: (product.locations || []).map(location => ({ ...location, qty: Math.max(0, Number(product.stock || 0) - newlyAccountedSold) })),
+          ...(Number(product.stock || 0) - newlyAccountedSold > 0 && product.status === 'Sold' ? { status: 'Active' } : {})
         };
-        if (remainingStock !== Number(product.stock || 0) || newlyLinked || units.some((unit, index) => unit !== product.units?.[index])) {
+        if (newlyAccountedSold || newlyLinked || units.some((unit, index) => unit !== product.units?.[index])) {
           nextInventory = nextInventory.map((item, index) => index === productIndex ? nextProduct : item);
-          if (remainingStock !== Number(product.stock || 0) || units.some((unit, index) => unit !== product.units?.[index])) stockAdjustedCount += 1;
+          if (newlyAccountedSold || units.some((unit, index) => unit !== product.units?.[index])) stockAdjustedCount += 1;
         }
         if (newlyLinked) {
           nextInvoices = nextInvoices.map((invoice, invoiceIndex) => {
