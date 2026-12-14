@@ -1,4 +1,5 @@
 import { getPurchaseCostBreakdown } from './gstPricing.js';
+import { getProductSellingPrice } from './storefrontProductRules.js';
 
 const canonicalTokens = value => {
   const expanded = String(value || '')
@@ -62,11 +63,23 @@ export const findHistoricalBillProductMatch = (line, inventory = []) => {
 
   const sourceName = String(line?.productName || '');
   const sourceCodes = new Set(sourceName.toLowerCase().match(/\b[a-z]{1,6}\d{2,}[a-z0-9]*\b/g) || []);
-  const ranked = inventory.filter(product => hasSameCost(line, product)).map(product => {
+  const identityCandidates = inventory.map(product => {
     const name = [product.name, product.model, product.brand].filter(Boolean).join(' ');
     const productCodes = name.toLowerCase().match(/\b[a-z]{1,6}\d{2,}[a-z0-9]*\b/g) || [];
     const sharedCode = productCodes.some(code => sourceCodes.has(code));
-    return { product, score: tokenSimilarity(sourceName, name), sharedCode };
+    return { product, score: tokenSimilarity(sourceName, name), sharedCode, costMatch: hasSameCost(line, product) };
+  });
+  const codeMatches = identityCandidates.filter(candidate => candidate.sharedCode);
+  if (codeMatches.length === 1) return { product: codeMatches[0].product, confidence: 'unique-code' };
+  if (codeMatches.length > 1) {
+    const exactCodeCostMatches = codeMatches.filter(candidate => candidate.costMatch);
+    if (exactCodeCostMatches.length === 1) return { product: exactCodeCostMatches[0].product, confidence: 'unique-code-and-cost' };
+    return null;
+  }
+
+  const ranked = identityCandidates.filter(candidate => candidate.costMatch).map(candidate => {
+    const { product, score, sharedCode } = candidate;
+    return { product, score, sharedCode };
   }).filter(candidate => candidate.sharedCode || candidate.score >= 0.5)
     .sort((a, b) => Number(b.sharedCode) - Number(a.sharedCode) || b.score - a.score);
   const first = ranked[0];
@@ -271,6 +284,7 @@ export const recoverUnlinkedHistoricalSupplierLines = ({ inventory = [], supplie
   let createdCount = 0;
   let linkedSalesCount = 0;
   let stockAdjustedCount = 0;
+  let restoredSellingPriceCount = 0;
 
   for (const supplier of [...nextSuppliers]) {
     for (const bill of [...(supplier.purchaseBills || [])]) {
@@ -518,5 +532,39 @@ export const recoverUnlinkedHistoricalSupplierLines = ({ inventory = [], supplie
       }
     }
   }
-  return { inventory: nextInventory, suppliers: nextSuppliers, invoices: nextInvoices, createdCount, linkedSalesCount, stockAdjustedCount };
+
+  // Historical recovery can create a REC-* row after the same item was
+  // already listed in inventory. Reuse the owner's saved retail price when a
+  // unique, exact product identity exists. This repairs only the retail
+  // fields: supplier cost, quantities, sales, and product identity stay as-is.
+  nextInventory = nextInventory.map(product => {
+    const isRecoveredProduct = String(product.id || '').startsWith('REC-')
+      || (product.supplierPurchases || []).some(purchase => purchase.source === 'automatic-historical-bill-recovery');
+    if (!isRecoveredProduct || getProductSellingPrice(product) > 0) return product;
+
+    const billLine = nextSuppliers.flatMap(record => record.purchaseBills || [])
+      .flatMap(bill => bill.lines || [])
+      .find(line => String(line.productId || '') === String(product.id));
+    if (!billLine) return product;
+
+    const candidates = nextInventory.filter(candidate => candidate.id !== product.id && Number(candidate.sellPrice) > 0);
+    const match = findHistoricalBillProductMatch({
+      ...billLine,
+      productId: '',
+      productName: billLine.productName || product.name
+    }, candidates);
+    if (!match) return product;
+
+    restoredSellingPriceCount += 1;
+    return {
+      ...product,
+      sellPrice: getProductSellingPrice(match.product),
+      sellPriceIncludesGst: typeof match.product.sellPriceIncludesGst === 'boolean'
+        ? match.product.sellPriceIncludesGst
+        : product.sellPriceIncludesGst,
+      needsSellingPrice: false
+    };
+  });
+
+  return { inventory: nextInventory, suppliers: nextSuppliers, invoices: nextInvoices, createdCount, linkedSalesCount, stockAdjustedCount, restoredSellingPriceCount };
 };

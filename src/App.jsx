@@ -458,7 +458,7 @@ export default function App() {
     if (!cloudHydrated || role !== 'admin' || !inventory.length || !suppliers.length) return;
     const mapped = autoMapHistoricalSupplierBillLines({ inventory, suppliers });
     const recovered = recoverUnlinkedHistoricalSupplierLines({ inventory: mapped.inventory, suppliers: mapped.suppliers, invoices });
-    if (!mapped.mappedCount && !recovered.createdCount && !recovered.linkedSalesCount && !recovered.stockAdjustedCount) return;
+    if (!mapped.mappedCount && !recovered.createdCount && !recovered.linkedSalesCount && !recovered.stockAdjustedCount && !recovered.restoredSellingPriceCount) return;
     setInventory(recovered.inventory);
     setSuppliers(recovered.suppliers);
     if (recovered.linkedSalesCount) setInvoices(recovered.invoices);
