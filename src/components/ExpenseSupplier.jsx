@@ -26,7 +26,7 @@ import { findSupplierIntakeMatch } from '../utils/supplierIntakeMatching';
 import { parseSupplierOcrInvoiceTable, parseSupplierPdfPages, supplierPdfOcrResultToItems } from '../utils/supplierPdfParser';
 import { getSupplierLineIdentifiers, normalizeSupplierLineIdentifiers, parseSupplierIdentifierList, validateSupplierLineIdentifiers } from '../utils/supplierIdentifiers';
 import { findDuplicateSupplier, normalizeSupplierName, normalizeSupplierPhone, validateSupplierDetails } from '../utils/supplierIdentity';
-import { autoMapHistoricalSupplierBillLines, findHistoricalBillProductMatch, mapHistoricalSupplierBillLines, suggestHistoricalBillProductMappings } from '../utils/supplierHistoryMapping';
+import { autoMapHistoricalSupplierBillLines, findHistoricalBillProductMatch, mapHistoricalSupplierBillLines, recoverUnlinkedHistoricalSupplierLines, suggestHistoricalBillProductMappings } from '../utils/supplierHistoryMapping';
 import { compressImageFile, saveProductImage } from '../utils/productImageStore';
 import { buildProductScanUrl } from '../utils/productTerms';
 
@@ -200,17 +200,20 @@ export default function ExpenseSupplier({
   inventory, 
   setInventory, 
   invoices = [],
+  setInvoices,
   role 
 }) {
   const [activeSubTab, setActiveSubTab] = useState(initialSubTab); // expenses | suppliers
 
   useEffect(() => {
     if (role !== 'admin' || !inventory.length || !suppliers.length) return;
-    const result = autoMapHistoricalSupplierBillLines({ inventory, suppliers });
-    if (!result.mappedCount) return;
-    setInventory(result.inventory);
-    setSuppliers(result.suppliers);
-  }, [inventory, suppliers, role, setInventory, setSuppliers]);
+    const mapped = autoMapHistoricalSupplierBillLines({ inventory, suppliers });
+    const recovered = recoverUnlinkedHistoricalSupplierLines({ inventory: mapped.inventory, suppliers: mapped.suppliers, invoices });
+    if (!mapped.mappedCount && !recovered.createdCount && !recovered.linkedSalesCount) return;
+    setInventory(recovered.inventory);
+    setSuppliers(recovered.suppliers);
+    if (recovered.linkedSalesCount && typeof setInvoices === 'function') setInvoices(recovered.invoices);
+  }, [inventory, suppliers, invoices, role, setInventory, setSuppliers, setInvoices]);
   
   // Expense form state
   const [showExpenseModal, setShowExpenseModal] = useState(false);
