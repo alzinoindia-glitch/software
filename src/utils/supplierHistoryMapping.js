@@ -37,6 +37,16 @@ export const findHistoricalBillProductMatch = (line, inventory = []) => {
   const exactId = inventory.find(product => String(product.id) === String(line?.productId));
   if (exactId) return { product: exactId, confidence: 'existing-id' };
 
+  // If a bill row has lost its old product ID, preserve an unambiguous exact
+  // name match even when the current product has no purchase cost recorded.
+  // When duplicate names exist, continue to the cost-based disambiguation
+  // below so separately priced variants remain separate products.
+  const exactName = canonicalTokens(line?.productName);
+  const exactNameMatches = exactName.size
+    ? inventory.filter(product => tokenSimilarity(line?.productName, product.name) === 1)
+    : [];
+  if (exactNameMatches.length === 1) return { product: exactNameMatches[0], confidence: 'unique-exact-name' };
+
   // An admin may have linked a legacy bill by product name before the ID was
   // persisted. Treat that saved mapping as authoritative only when unique.
   const mappedName = String(line?.mappedProductName || '').trim().toLocaleLowerCase();
