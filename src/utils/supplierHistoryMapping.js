@@ -195,10 +195,16 @@ export const autoMapHistoricalSupplierBillLines = ({ inventory = [], suppliers =
     if (!lines.length) return;
     const choices = {};
     lines.forEach(line => {
-      const currentIdExists = inventory.some(product => String(product.id) === String(line.productId));
-      if (currentIdExists) return;
-      const match = findHistoricalBillProductMatch(line, inventory);
-      if (match && match.confidence !== 'existing-id') choices[line.lineId] = String(match.product.id);
+      const currentProduct = inventory.find(product => String(product.id) === String(line.productId));
+      const purchaseAlreadyLinked = currentProduct?.supplierPurchases?.some(purchase =>
+        String(purchase.billId || '') === String(bill.id)
+        && String(purchase.sourceLineId || '') === String(line.lineId || '')
+      );
+      if (currentProduct && purchaseAlreadyLinked) return;
+      const match = currentProduct
+        ? { product: currentProduct, confidence: 'existing-id' }
+        : findHistoricalBillProductMatch(line, inventory);
+      if (match) choices[line.lineId] = String(match.product.id);
     });
     if (!Object.keys(choices).length) return;
     try {

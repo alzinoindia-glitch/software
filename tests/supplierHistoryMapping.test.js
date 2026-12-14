@@ -79,6 +79,24 @@ test('automatic history mapping links a unique exact product name without a save
   assert.equal(result.invoices[0].grandTotal, 2400);
 });
 
+test('automatic history mapping adds a missing supplier link to an existing product ID', () => {
+  const inventory = [{ id: 'P1', name: 'Butterfly Rhino 500W', stock: 4, supplierPurchases: [], units: [] }];
+  const suppliers = [{ id: 'S1', name: 'Vijay Enterprises', purchaseBills: [{ id: 'B37', date: '2026-12-10', lines: [
+    { lineId: 'L1', productId: 'P1', productName: 'Butterfly Rhino 500W', quantity: 4, unitCostEntered: 2150 }
+  ] }] }];
+  const invoices = [1, 2].map(number => ({ date: '2026-12-13', grandTotal: 2400, items: [
+    { id: 'P1', name: 'Butterfly Rhino 500W', qty: 1, rate: 2400 }
+  ] }));
+
+  const mapped = autoMapHistoricalSupplierBillLines({ inventory, suppliers });
+  assert.equal(mapped.mappedCount, 1);
+  assert.equal(mapped.inventory[0].supplierPurchases[0].historyOnly, true);
+  const result = recoverUnlinkedHistoricalSupplierLines({ ...mapped, invoices });
+  assert.equal(result.inventory[0].stock, 2);
+  assert.equal(result.linkedSalesCount, 2);
+  assert.equal(result.invoices[0].items[0].supplierBillId, 'B37');
+});
+
 test('historical mapping updates source links without changing stock, product prices, or bill amounts', () => {
   const inventory = [{
     id: 'P1', name: 'NAYRA N-CH 888 V8 CHARGER', stock: 4,
