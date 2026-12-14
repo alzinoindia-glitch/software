@@ -60,6 +60,25 @@ test('automatic history reconciliation preserves quantities and ignores ambiguou
   assert.deepEqual(inventory[0].supplierPurchases, []);
 });
 
+test('automatic history mapping links a unique exact product name without a saved inventory cost', () => {
+  const inventory = [{ id: 'MANUAL-1', name: 'Butterfly Rhino 500W', stock: 4, buyCostEntered: 0, supplierPurchases: [], units: [] }];
+  const suppliers = [{ id: 'S1', name: 'Vijay Enterprises', purchaseBills: [{ id: 'B37', date: '2026-12-10', lines: [
+    { lineId: 'L1', productId: 'OLD-ID', productName: 'Butterfly Rhino 500W', quantity: 4, unitCostEntered: 2150 }
+  ] }] }];
+  const invoices = [1, 2].map(number => ({ invoiceNo: `ALZ-${number}`, date: '2026-12-13', grandTotal: 2400, items: [
+    { id: `OLD-SALE-${number}`, name: 'Btterfly Rhino 500W', qty: 1, rate: 2400 }
+  ] }));
+
+  const mapped = autoMapHistoricalSupplierBillLines({ inventory, suppliers });
+  assert.equal(mapped.mappedCount, 1);
+  assert.equal(mapped.suppliers[0].purchaseBills[0].lines[0].productId, 'MANUAL-1');
+  const result = recoverUnlinkedHistoricalSupplierLines({ ...mapped, invoices });
+  assert.equal(result.inventory[0].stock, 2);
+  assert.equal(result.linkedSalesCount, 2);
+  assert.equal(result.invoices[0].items[0].productId, 'MANUAL-1');
+  assert.equal(result.invoices[0].grandTotal, 2400);
+});
+
 test('historical mapping updates source links without changing stock, product prices, or bill amounts', () => {
   const inventory = [{
     id: 'P1', name: 'NAYRA N-CH 888 V8 CHARGER', stock: 4,
