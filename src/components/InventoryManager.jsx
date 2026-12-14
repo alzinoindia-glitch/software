@@ -1539,7 +1539,7 @@ export default function InventoryManager({
             const identifierCount = getTrackedIdentifierCount(item);
             const isLow = stock > 0 && stock <= threshold;
             const isOut = stock <= 0;
-            const sellingPrice = Number(item.sellPrice) || 0;
+            const sellingPrice = getProductSellingPrice(item);
             const mrp = Number(item.mrp) || 0;
             const hasValidMrp = mrp > 0 && mrp > sellingPrice;
             const savings = hasValidMrp ? mrp - sellingPrice : 0;
@@ -1782,7 +1782,9 @@ export default function InventoryManager({
                       letterSpacing: '-0.02em',
                       color: 'var(--accent-primary)'
                     }}>
-                      ₹{sellingPrice.toLocaleString()}
+                      {sellingPrice > 0 ? `₹${sellingPrice.toLocaleString()}` : role === 'admin' ? (
+                        <button type="button" onClick={() => openEditModal(item)} className="btn-outline" style={{ padding: '0.28rem 0.5rem', fontSize: '0.75rem' }}>Set selling price</button>
+                      ) : 'Selling price not set'}
                     </span>
                     {hasValidMrp && (
                       <span style={{
@@ -2048,7 +2050,9 @@ export default function InventoryManager({
                           fontSize: '0.92rem',
                           color: 'var(--accent-primary)'
                         }}>
-                          ₹{item.sellPrice.toLocaleString()}
+                          {getProductSellingPrice(item) > 0 ? `₹${getProductSellingPrice(item).toLocaleString()}` : role === 'admin' ? (
+                            <button type="button" onClick={() => openEditModal(item)} className="btn-outline" style={{ padding: '0.22rem 0.4rem', fontSize: '0.7rem' }}>Set price</button>
+                          ) : 'Not set'}
                         </span>
                         {item.offer && (
                           <span className="gold-discount-badge" style={{
