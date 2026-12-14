@@ -912,7 +912,7 @@ export default function App() {
             onNavigatePortal={handleNavigatePortal}
           />
 
-          {(!isOnline || Object.keys(cloudSyncStatus).length > 0) && (
+          {(!isOnline || Object.values(cloudSyncStatus).some(sync => ['error', 'paused'].includes(sync.status))) && (
             <section
               role="status"
               aria-live="polite"
@@ -925,8 +925,10 @@ export default function App() {
               }}
             >
               <span>
-                <strong>{!isOnline ? 'Offline mode.' : 'Cloud sync active.'}</strong>{' '}
-                {!isOnline ? 'Your changes are saved on this device and will sync when connection returns.' : 'Your changes are saved on this device; cloud sync retries automatically.'}
+                <strong>{!isOnline ? 'Offline.' : 'Sync needs attention.'}</strong>{' '}
+                {!isOnline
+                  ? 'Changes will sync when the connection returns.'
+                  : Object.values(cloudSyncStatus).find(sync => ['error', 'paused'].includes(sync.status))?.message || 'Cloud sync is temporarily unavailable.'}
               </span>
             </section>
           )}
