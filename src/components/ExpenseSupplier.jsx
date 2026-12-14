@@ -1136,6 +1136,11 @@ export default function ExpenseSupplier({
     return sourceIds.length === 1 && sourceIds[0] === String(supplierId) && hasVerifiedReceipt ? sum + Number(product.stock || 0) : sum;
   }, 0);
   const selectedSupplier = suppliers.find(supplier => String(supplier.id) === String(selectedSupplierProfileId));
+  useEffect(() => {
+    if (!selectedSupplierBillDetail || !selectedSupplier) return;
+    const latestBill = (selectedSupplier.purchaseBills || []).find(bill => String(bill.id) === String(selectedSupplierBillDetail.id));
+    if (latestBill && latestBill !== selectedSupplierBillDetail) setSelectedSupplierBillDetail(latestBill);
+  }, [selectedSupplier, selectedSupplierBillDetail]);
   const selectedSupplierBills = selectedSupplier?.purchaseBills || [];
   const selectedSupplierRecordedBillIds = new Set(selectedSupplierBills.map(bill => String(bill.id)));
   const selectedSupplierRecordedInvoiceNumbers = new Set(selectedSupplierBills.map(bill => normalizeSupplierInvoiceNumber(bill.invoiceNumber)).filter(Boolean));
@@ -1527,13 +1532,12 @@ export default function ExpenseSupplier({
                   <div><h4 style={{ margin: 0, fontSize: '0.95rem' }}>{selectedSupplierBillDetail.invoiceNumber || 'Supplier invoice'}</h4><small style={{ color: 'var(--text-secondary)' }}>{selectedSupplierBillDetail.date || 'Date unavailable'}</small></div>
                   <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
                     <div style={{ display: 'flex', gap: 18, flexWrap: 'wrap', fontSize: '0.8rem' }}><span>Bill total <strong>₹{Number(selectedSupplierBillDetail.totalAmount || 0).toLocaleString('en-IN')}</strong></span><span>Paid <strong>{isSupplierPaymentUnverified(selectedSupplierBillDetail) ? 'Unverified' : `₹${Number(selectedSupplierBillDetail.paidAmount || 0).toLocaleString('en-IN')}`}</strong></span><span>Due <strong>{isSupplierPaymentUnverified(selectedSupplierBillDetail) ? 'Unverified' : `₹${Number(selectedSupplierBillDetail.balanceDue ?? Number(selectedSupplierBillDetail.totalAmount || 0) - Number(selectedSupplierBillDetail.paidAmount || 0)).toLocaleString('en-IN')}`}</strong></span></div>
-                    {role === 'admin' && <button type="button" className="btn-outline" onClick={() => editSupplierBill(selectedSupplierId, selectedSupplierBillDetail)} style={{ padding: '0.35rem 0.6rem', fontSize: '0.74rem' }}>Link products / update stock</button>}
                   </div>
                 </div>
                 <div style={{ overflowX: 'auto', border: '1px solid var(--border-color)', borderRadius: 10, background: 'var(--surface-primary)' }}>
                   <table style={{ width: '100%', borderCollapse: 'collapse', minWidth: 650, fontSize: '0.8rem' }}>
                     <thead><tr style={{ textAlign: 'left', color: 'var(--text-secondary)', borderBottom: '1px solid var(--border-color)' }}><th style={{ padding: 8 }}>Product</th><th style={{ padding: 8 }}>Bought</th><th style={{ padding: 8 }}>Sold*</th><th style={{ padding: 8 }}>Bill stock left</th><th style={{ padding: 8 }}>Stock now</th><th style={{ padding: 8 }}>Buy cost / unit</th><th style={{ padding: 8, textAlign: 'right' }}>Line amount</th></tr></thead>
-                    <tbody>{getSupplierBillProductRows(selectedSupplierBillDetail).map(row => <tr key={row.key} style={{ borderBottom: '1px solid var(--border-color)' }}><td style={{ padding: 8, fontWeight: 650 }}>{row.name}{!row.product && <small style={{ display: 'block', color: 'var(--status-orange, #9a6a00)' }}>Inventory link needed · select Link products above</small>}</td><td style={{ padding: 8 }}>{row.quantity}</td><td style={{ padding: 8 }}>{row.sold ?? 'Not traced'}</td><td style={{ padding: 8 }}>{row.stockLeft ?? 'Not tracked by bill'}</td><td style={{ padding: 8 }}>{row.currentStock ?? '—'}</td><td style={{ padding: 8 }}>₹{row.unitCost.toLocaleString('en-IN')}</td><td style={{ padding: 8, textAlign: 'right', fontWeight: 650 }}>₹{(row.quantity * row.unitCost).toLocaleString('en-IN')}</td></tr>)}</tbody>
+                    <tbody>{getSupplierBillProductRows(selectedSupplierBillDetail).map(row => <tr key={row.key} style={{ borderBottom: '1px solid var(--border-color)' }}><td style={{ padding: 8, fontWeight: 650 }}>{row.name}</td><td style={{ padding: 8 }}>{row.quantity}</td><td style={{ padding: 8 }}>{row.sold ?? 'Not traced'}</td><td style={{ padding: 8 }}>{row.stockLeft ?? 'Not tracked by bill'}</td><td style={{ padding: 8 }}>{row.currentStock ?? '—'}</td><td style={{ padding: 8 }}>₹{row.unitCost.toLocaleString('en-IN')}</td><td style={{ padding: 8, textAlign: 'right', fontWeight: 650 }}>₹{(row.quantity * row.unitCost).toLocaleString('en-IN')}</td></tr>)}</tbody>
                     <tfoot><tr><td colSpan="6" style={{ padding: 8, textAlign: 'right', fontWeight: 700 }}>Items total</td><td style={{ padding: 8, textAlign: 'right', fontWeight: 700 }}>₹{getSupplierBillProductRows(selectedSupplierBillDetail).reduce((sum, row) => sum + row.quantity * row.unitCost, 0).toLocaleString('en-IN')}</td></tr></tfoot>
                   </table>
                 </div>

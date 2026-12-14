@@ -79,6 +79,21 @@ test('automatic history mapping links a unique exact product name without a save
   assert.equal(result.invoices[0].grandTotal, 2400);
 });
 
+test('a same-name item with a different known buy cost remains a separate inventory item', () => {
+  const inventory = [{ id: 'OLD', name: 'Vijay Mixer 750W', buyCostEntered: 2100, stock: 3, supplierPurchases: [] }];
+  const suppliers = [{ id: 'S1', name: 'Vijay Enterprises', purchaseBills: [{ id: 'B1', date: '2026-12-10', lines: [
+    { lineId: 'L1', productId: 'STALE', productName: 'Vijay Mixer 750W', quantity: 2, unitCostEntered: 2300 }
+  ] }] }];
+  const result = recoverUnlinkedHistoricalSupplierLines({ inventory, suppliers, invoices: [] });
+
+  assert.equal(result.createdCount, 1);
+  assert.equal(result.inventory.length, 2);
+  assert.equal(result.inventory[0].name, 'Vijay Mixer 750W');
+  assert.equal(result.inventory[0].buyCostEntered, 2300);
+  assert.equal(result.inventory[0].stock, 2);
+  assert.equal(result.suppliers[0].purchaseBills[0].lines[0].productId, result.inventory[0].id);
+  assert.equal(result.inventory[1].stock, 3);
+});
 test('automatic history mapping adds a missing supplier link to an existing product ID', () => {
   const inventory = [{ id: 'P1', name: 'Butterfly Rhino 500W', stock: 4, supplierPurchases: [], units: [] }];
   const suppliers = [{ id: 'S1', name: 'Vijay Enterprises', purchaseBills: [{ id: 'B37', date: '2026-12-10', lines: [

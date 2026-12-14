@@ -43,7 +43,8 @@ export const findHistoricalBillProductMatch = (line, inventory = []) => {
   // below so separately priced variants remain separate products.
   const exactName = canonicalTokens(line?.productName);
   const exactNameMatches = exactName.size
-    ? inventory.filter(product => tokenSimilarity(line?.productName, product.name) === 1)
+    ? inventory.filter(product => tokenSimilarity(line?.productName, product.name) === 1
+      && (!getProductCost(product) || hasSameCost(line, product)))
     : [];
   if (exactNameMatches.length === 1) return { product: exactNameMatches[0], confidence: 'unique-exact-name' };
 
@@ -269,9 +270,25 @@ export const recoverUnlinkedHistoricalSupplierLines = ({ inventory = [], supplie
   let linkedSalesCount = 0;
   let stockAdjustedCount = 0;
 
-  for (const supplier of nextSuppliers) {
-    for (const bill of supplier.purchaseBills || []) {
-      const lines = bill.lines || [];
+  for (const supplier of [...nextSuppliers]) {
+    for (const bill of [...(supplier.purchaseBills || [])]) {
+      // Resolve legacy references on every load. If an exact product and cost
+      // match exists, attach the receipt to it; otherwise recovery below makes
+      // a separate inventory item for this bill line.
+      const repairs = {};
+      for (const line of bill.lines || []) {
+        if (nextInventory.some(product => String(product.id) === String(line.productId || ''))) continue;
+        const match = findHistoricalBillProductMatch(line, nextInventory);
+        if (match) repairs[line.lineId] = String(match.product.id);
+      }
+      if (Object.keys(repairs).length) {
+        const result = mapHistoricalSupplierBillLines({ inventory: nextInventory, suppliers: nextSuppliers, supplierId: supplier.id, billId: bill.id, productByLineId: repairs });
+        nextInventory = result.inventory;
+        nextSuppliers = result.suppliers;
+      }
+      const currentSupplier = nextSuppliers.find(record => String(record.id) === String(supplier.id)) || supplier;
+      const currentBill = (currentSupplier.purchaseBills || []).find(record => String(record.id) === String(bill.id)) || bill;
+      const lines = currentBill.lines || [];
       const pending = lines.filter(line => !nextInventory.some(product => String(product.id) === String(line.productId || '')));
       if (!pending.length) continue;
       const nameCounts = new Map();
