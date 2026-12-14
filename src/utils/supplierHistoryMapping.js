@@ -212,6 +212,24 @@ const normalizeRecoveryName = value => String(value || '')
   .trim()
   .replace(/\s+/g, ' ');
 
+const recoveryNameSimilarity = (left, right) => {
+  const a = normalizeRecoveryName(left);
+  const b = normalizeRecoveryName(right);
+  if (!a || !b) return 0;
+  if (a === b) return 1;
+  const previous = Array.from({ length: b.length + 1 }, (_, index) => index);
+  for (let row = 1; row <= a.length; row += 1) {
+    let diagonal = previous[0];
+    previous[0] = row;
+    for (let column = 1; column <= b.length; column += 1) {
+      const above = previous[column];
+      previous[column] = Math.min(previous[column] + 1, previous[column - 1] + 1, diagonal + (a[row - 1] === b[column - 1] ? 0 : 1));
+      diagonal = above;
+    }
+  }
+  return 1 - previous[b.length] / Math.max(a.length, b.length);
+};
+
 const recoveryCategory = value => {
   const name = String(value || '').toLowerCase();
   if (/\b(tv|television|led|oled)\b/.test(name)) return 'Televisions';
@@ -266,7 +284,7 @@ export const recoverUnlinkedHistoricalSupplierLines = ({ inventory = [], supplie
             (invoice.items || []).forEach((item, itemIndex) => {
               const salesKey = `${invoiceIndex}:${itemIndex}`;
               if (claimedSales.has(salesKey) || (item.supplierAllocations || []).length || item.supplierBillId
-                || normalizeRecoveryName(item.name || item.productName) !== normalizedName || remainingStock <= 0) return;
+              || recoveryNameSimilarity(item.name || item.productName, productName) < 0.9 || remainingStock <= 0) return;
               const sold = Math.max(0, Math.floor(Number(item.qty || item.quantity) || 0));
               const linkedQty = Math.min(sold, remainingStock);
               if (!linkedQty) return;
@@ -360,6 +378,92 @@ export const recoverUnlinkedHistoricalSupplierLines = ({ inventory = [], supplie
           })
         })
       });
+    }
+  }
+
+  // A previous deployment may already have created the product and linked the
+  // bill line, while a misspelled sales description prevented exact-name sale
+  // attribution. Reconcile those recovered rows once the product exists.
+  for (const supplier of nextSuppliers) {
+    for (const bill of supplier.purchaseBills || []) {
+      for (const line of bill.lines || []) {
+        const productId = String(line.productId || '');
+        const productIndex = nextInventory.findIndex(product => String(product.id) === productId
+          && (product.supplierPurchases || []).some(purchase => String(purchase.billId || '') === String(bill.id)
+            && purchase.source === 'automatic-historical-bill-recovery'));
+        if (productIndex < 0) continue;
+        const product = nextInventory[productIndex];
+        const quantity = Math.max(0, Math.floor(Number(line.quantity) || 0));
+        if (!quantity) continue;
+        const saleRows = [];
+        let alreadyAllocated = 0;
+        const available = Math.max(0, quantity - (product.units || []).filter(unit => String(unit.supplierBillId || '') === String(bill.id)
+          && String(unit.status || '').toLowerCase() === 'sold').length);
+        let remaining = available;
+        nextInvoices.forEach((invoice, invoiceIndex) => {
+          if (String(invoice.date || '').slice(0, 10) < String(bill.date || '').slice(0, 10)) return;
+          (invoice.items || []).forEach((item, itemIndex) => {
+            const allocations = Array.isArray(item.supplierAllocations) ? item.supplierAllocations : [];
+            const existingForBill = allocations.filter(allocation => String(allocation.supplierBillId || '') === String(bill.id));
+            alreadyAllocated += existingForBill.reduce((sum, allocation) => sum + Math.max(0, Number(allocation.quantity) || 0), 0);
+            if (remaining <= 0 || (item.supplierBillId && String(item.supplierBillId) !== String(bill.id))
+              || (allocations.length && !existingForBill.length)
+              || recoveryNameSimilarity(item.name || item.productName, line.productName) < 0.9) return;
+            const sold = Math.max(0, Math.floor(Number(item.qty || item.quantity) || 0));
+            const alreadyOnThisLine = existingForBill.reduce((sum, allocation) => sum + Math.max(0, Number(allocation.quantity) || 0), 0);
+            const linkedQty = Math.min(Math.max(0, sold - alreadyOnThisLine), remaining);
+            if (!linkedQty) return;
+            saleRows.push({ invoiceIndex, itemIndex, quantity: linkedQty });
+            remaining -= linkedQty;
+          });
+        });
+        const newlyLinked = saleRows.reduce((sum, sale) => sum + sale.quantity, 0);
+        const soldQuantity = Math.min(quantity, alreadyAllocated + newlyLinked);
+        const remainingStock = Math.max(0, quantity - soldQuantity);
+        const priorSoldUnits = (product.units || []).filter(unit => String(unit.supplierBillId || '') === String(bill.id)
+          && String(unit.status || '').toLowerCase() === 'sold').length;
+        let markSold = Math.max(0, soldQuantity - priorSoldUnits);
+        const units = (product.units || []).map(unit => {
+          if (String(unit.supplierBillId || '') !== String(bill.id) || markSold <= 0
+            || String(unit.status || '').toLowerCase() !== 'in stock') return unit;
+          markSold -= 1;
+          return { ...unit, status: 'Sold' };
+        });
+        const nextProduct = {
+          ...product,
+          stock: remainingStock,
+          units,
+          locations: (product.locations || []).map(location => ({ ...location, qty: remainingStock })),
+          ...(remainingStock > 0 && product.status === 'Sold' ? { status: 'Active' } : {})
+        };
+        if (remainingStock !== Number(product.stock || 0) || newlyLinked || units.some((unit, index) => unit !== product.units?.[index])) {
+          nextInventory = nextInventory.map((item, index) => index === productIndex ? nextProduct : item);
+        }
+        if (newlyLinked) {
+          nextInvoices = nextInvoices.map((invoice, invoiceIndex) => {
+            const rows = saleRows.filter(sale => sale.invoiceIndex === invoiceIndex);
+            if (!rows.length) return invoice;
+            return {
+              ...invoice,
+              items: (invoice.items || []).map((item, itemIndex) => {
+                const sale = rows.find(candidate => candidate.itemIndex === itemIndex);
+                if (!sale) return item;
+                const allocations = Array.isArray(item.supplierAllocations) ? item.supplierAllocations : [];
+                return {
+                  ...item,
+                  ...(item.id && String(item.id) !== productId ? { previousProductId: String(item.id) } : {}),
+                  id: productId, productId, supplierBillId: String(bill.id),
+                  supplierAllocations: [...allocations, {
+                    supplierId: String(supplier.id), supplierName: supplier.name || '',
+                    supplierBillId: String(bill.id), quantity: sale.quantity
+                  }]
+                };
+              })
+            };
+          });
+          linkedSalesCount += newlyLinked;
+        }
+      }
     }
   }
   return { inventory: nextInventory, suppliers: nextSuppliers, invoices: nextInvoices, createdCount, linkedSalesCount };
