@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { autoMapHistoricalSupplierBillLines, findHistoricalBillProductMatch, mapHistoricalSupplierBillLines, suggestHistoricalBillProductMappings } from '../src/utils/supplierHistoryMapping.js';
+import { autoMapHistoricalSupplierBillLines, findHistoricalBillProductMatch, mapHistoricalSupplierBillLines, recoverUnlinkedHistoricalSupplierLines, suggestHistoricalBillProductMappings } from '../src/utils/supplierHistoryMapping.js';
 
 test('suggestions prefer existing product identity and only auto-select a unique name plus exact cost', () => {
   const inventory = [
@@ -101,4 +101,37 @@ test('historical mapping rejects invalid suppliers, bills, or inventory products
   const suppliers = [{ id: 'S1', purchaseBills: [{ id: 'B1', lines: [{ lineId: 'L1', productId: 'TEMP' }] }] }];
   assert.throws(() => mapHistoricalSupplierBillLines({ suppliers, supplierId: 'S1', billId: 'missing', productByLineId: { L1: 'P1' } }), /Supplier bill/);
   assert.throws(() => mapHistoricalSupplierBillLines({ suppliers, supplierId: 'S1', billId: 'B1', productByLineId: { L1: 'missing' } }), /no longer exists/);
+});
+
+test('recovery creates one unpublished product, links exact later sales, and keeps remaining stock accurate', () => {
+  const suppliers = [{ id: 'S1', name: 'Vijay Enterprises', purchaseBills: [{
+    id: 'B37', invoiceNumber: '37', date: '2026-12-10', lines: [{
+      lineId: 'L1', productName: 'Btterfly Rhino 500W', quantity: 4,
+      unitCost: 2150, unitCostEntered: 2150, gstRate: 0
+    }]
+  }] }];
+  const invoices = [
+    { invoiceNo: 'ALZ-1', date: '2026-12-13', grandTotal: 2400, items: [{ id: 'ORPHAN-1', name: 'Btterfly Rhino 500W', qty: 1, rate: 2400 }] },
+    { invoiceNo: 'ALZ-2', date: '2026-12-13', grandTotal: 2400, items: [{ id: 'ORPHAN-2', name: 'Btterfly Rhino 500W', qty: 1, rate: 2400 }] }
+  ];
+  const result = recoverUnlinkedHistoricalSupplierLines({ inventory: [], suppliers, invoices });
+  assert.equal(result.createdCount, 1);
+  assert.equal(result.linkedSalesCount, 2);
+  assert.equal(result.inventory[0].stock, 2);
+  assert.equal(result.inventory[0].sellPrice, 0);
+  assert.equal(result.inventory[0].isPublished, false);
+  assert.equal(result.inventory[0].supplierPurchases[0].quantity, 4);
+  assert.deepEqual(result.inventory[0].units.map(unit => unit.status), ['Sold', 'Sold', 'In Stock', 'In Stock']);
+  assert.equal(result.suppliers[0].purchaseBills[0].lines[0].productId, result.inventory[0].id);
+  assert.equal(result.invoices[0].items[0].supplierAllocations[0].quantity, 1);
+  assert.equal(result.invoices[1].items[0].supplierAllocations[0].quantity, 1);
+  assert.equal(result.invoices[0].grandTotal, invoices[0].grandTotal);
+  assert.equal(result.invoices[0].items[0].rate, invoices[0].items[0].rate);
+  assert.equal(invoices[0].items[0].id, 'ORPHAN-1');
+
+  const repeated = recoverUnlinkedHistoricalSupplierLines(result);
+  assert.equal(repeated.createdCount, 0);
+  assert.equal(repeated.inventory.length, 1);
+  assert.equal(repeated.inventory[0].stock, 2);
+  assert.equal(repeated.invoices[0].items[0].supplierAllocations.length, 1);
 });

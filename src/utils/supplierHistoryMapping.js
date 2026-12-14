@@ -1,3 +1,5 @@
+import { getPurchaseCostBreakdown } from './gstPricing.js';
+
 const canonicalTokens = value => {
   const expanded = String(value || '')
     .replace(/\(as-written[^)]*\)/gi, ' ')
@@ -199,4 +201,166 @@ export const autoMapHistoricalSupplierBillLines = ({ inventory = [], suppliers =
     }
   }));
   return { inventory: nextInventory, suppliers: nextSuppliers, mappedCount };
+};
+
+const normalizeRecoveryName = value => String(value || '')
+  .toLowerCase()
+  .replace(/\bswm\b/g, 'samsung washing machine')
+  .replace(/\bspk\b/g, 'speaker')
+  .replace(/\bmic\b/g, 'microphone')
+  .replace(/[^a-z0-9]+/g, ' ')
+  .trim()
+  .replace(/\s+/g, ' ');
+
+const recoveryCategory = value => {
+  const name = String(value || '').toLowerCase();
+  if (/\b(tv|television|led|oled)\b/.test(name)) return 'Televisions';
+  if (/\b(washing machine|refrigerator|fridge|air conditioner|microwave|cooler|stove|cooker|geyser|heater|iron|mixer|fan)\b/.test(name)) return 'Home Appliances';
+  if (/\b(iphone|smartphone|mobile|oneplus|redmi|xiaomi|vivo|oppo|realme|samsung)\b/.test(name)) return 'Smartphones & 5G';
+  if (/\b(charger|cable|earbud|earphone|headphone|power bank|adapter)\b/.test(name)) return 'Accessories';
+  return 'General';
+};
+
+const recoveryId = value => String(value || '').replace(/[^a-z0-9_-]/gi, '').slice(-40) || 'line';
+
+/** Convert still-unlinked saved bill lines into inventory exactly once. Only
+ * exact-name sales after the receipt date are deducted and linked. The new
+ * item stays unpublished with no assumed retail price until an admin sets it.
+ */
+export const recoverUnlinkedHistoricalSupplierLines = ({ inventory = [], suppliers = [], invoices = [] } = {}) => {
+  let nextInventory = inventory;
+  let nextSuppliers = suppliers;
+  let nextInvoices = invoices;
+  let createdCount = 0;
+  let linkedSalesCount = 0;
+
+  for (const supplier of nextSuppliers) {
+    for (const bill of supplier.purchaseBills || []) {
+      const lines = bill.lines || [];
+      const pending = lines.filter(line => !nextInventory.some(product => String(product.id) === String(line.productId || '')));
+      if (!pending.length) continue;
+      const nameCounts = new Map();
+      pending.forEach(line => {
+        const name = normalizeRecoveryName(line.productName);
+        nameCounts.set(name, (nameCounts.get(name) || 0) + 1);
+      });
+      const recovered = new Map();
+      const claimedSales = new Set();
+      for (const [lineIndex, line] of pending.entries()) {
+        const quantity = Math.max(0, Math.floor(Number(line.quantity) || 0));
+        const unitCost = getLineCost(line);
+        const productName = String(line.productName || '').trim();
+        if (!quantity || !productName || !Number.isFinite(unitCost) || unitCost <= 0) continue;
+        const lineId = String(line.lineId || `line-${lineIndex + 1}`);
+        const productId = `REC-${recoveryId(bill.id)}-${recoveryId(lineId)}`;
+        if (nextInventory.some(product => String(product.id) === productId)) {
+          recovered.set(lineId, productId);
+          continue;
+        }
+        const normalizedName = normalizeRecoveryName(productName);
+        const sales = [];
+        let remainingStock = quantity;
+        if (nameCounts.get(normalizedName) === 1) {
+          nextInvoices.forEach((invoice, invoiceIndex) => {
+            if (String(invoice.date || '').slice(0, 10) < String(bill.date || '').slice(0, 10)) return;
+            (invoice.items || []).forEach((item, itemIndex) => {
+              const salesKey = `${invoiceIndex}:${itemIndex}`;
+              if (claimedSales.has(salesKey) || (item.supplierAllocations || []).length || item.supplierBillId
+                || normalizeRecoveryName(item.name || item.productName) !== normalizedName || remainingStock <= 0) return;
+              const sold = Math.max(0, Math.floor(Number(item.qty || item.quantity) || 0));
+              const linkedQty = Math.min(sold, remainingStock);
+              if (!linkedQty) return;
+              sales.push({ invoiceIndex, itemIndex, salesKey, quantity: linkedQty });
+              claimedSales.add(salesKey);
+              remainingStock -= linkedQty;
+            });
+          });
+        }
+        const gstRate = Math.max(0, Number(line.gstRate) || 0);
+        const includesGst = Boolean(line.unitCostIncludesGst);
+        const cost = getPurchaseCostBreakdown(unitCost, gstRate, includesGst);
+        const barcodeFor = unitIndex => `ALZ-${recoveryId(bill.id).slice(-8)}-${recoveryId(lineId).slice(-8)}-${unitIndex + 1}`;
+        const barcodes = Array.from({ length: quantity }, (_, unitIndex) => barcodeFor(unitIndex));
+        let soldUnitsAdded = 0;
+        const units = barcodes.map((barcode, unitIndex) => {
+          const sale = sales.find(candidate => {
+            const start = sales.slice(0, sales.indexOf(candidate)).reduce((sum, match) => sum + match.quantity, 0);
+            return unitIndex >= start && unitIndex < start + candidate.quantity;
+          });
+          const inSale = Boolean(sale);
+          if (inSale) soldUnitsAdded += 1;
+          return {
+            unitId: `UNIT-${recoveryId(bill.id)}-${recoveryId(lineId)}-${unitIndex + 1}`,
+            barcode,
+            rack: line.rack || 'R-01', bin: line.bin || 'B-01',
+            status: inSale ? 'Sold' : 'In Stock',
+            ...(inSale ? { soldInvoiceNo: nextInvoices[sale.invoiceIndex]?.invoiceNo || '' } : {}),
+            supplierId: String(supplier.id), supplierName: supplier.name || '', supplierBillId: String(bill.id),
+            purchaseCost: cost.gross, purchaseCostEntered: unitCost,
+            purchaseCostIncludesGst: includesGst, purchaseGstRate: gstRate,
+            receivedDate: bill.date || ''
+          };
+        });
+        const product = {
+          id: productId, name: productName, brand: String(line.brand || productName.split(/\s+/)[0] || 'General'),
+          category: recoveryCategory(productName), hsn: String(line.hsn || ''), gstRate, isGst: gstRate > 0,
+          buyPrice: cost.gross, buyCostEntered: unitCost, buyCostBase: cost.taxable, buyCostGst: cost.gst,
+          buyPriceIncludesGst: includesGst, sellPrice: 0, sellPriceIncludesGst: true, needsSellingPrice: true,
+          stock: remainingStock, lowStockThreshold: 2, rack: line.rack || 'R-01', bin: line.bin || 'B-01',
+          locations: remainingStock ? [{ rack: line.rack || 'R-01', bin: line.bin || 'B-01', qty: remainingStock }] : [],
+          units, imeis: [], serialNumbers: [], barcodes, barcode: barcodes[0] || '', codeFormat: 'both',
+          qrValue: `https://alzino.shop/?product=${encodeURIComponent(productId)}&addToCart=1`,
+          supplierId: String(supplier.id), supplierName: supplier.name || '', receivedDate: bill.date || '',
+          status: 'Active', isPublished: false,
+          supplierPurchases: [{
+            supplierId: String(supplier.id), supplierName: supplier.name || '',
+            supplierProductName: line.supplierProductName || productName,
+            billId: String(bill.id), invoiceNumber: bill.invoiceNumber || '', date: bill.date || '',
+            quantity, unitCost: cost.gross, unitCostEntered: unitCost, unitCostIncludesGst: includesGst,
+            gstRate, sourceLineId: lineId, source: 'automatic-historical-bill-recovery'
+          }]
+        };
+        nextInventory = [product, ...nextInventory];
+        recovered.set(lineId, productId);
+        createdCount += 1;
+        linkedSalesCount += sales.length;
+        nextInvoices = nextInvoices.map((invoice, invoiceIndex) => {
+          const invoiceSales = sales.filter(sale => sale.invoiceIndex === invoiceIndex);
+          if (!invoiceSales.length) return invoice;
+          return {
+            ...invoice,
+            items: (invoice.items || []).map((item, itemIndex) => {
+              const sale = invoiceSales.find(row => row.itemIndex === itemIndex);
+              if (!sale) return item;
+              const priorAllocations = Array.isArray(item.supplierAllocations) ? item.supplierAllocations : [];
+              return {
+                ...item,
+                ...(item.id && String(item.id) !== productId ? { previousProductId: String(item.id) } : {}),
+                id: productId, productId, supplierBillId: String(bill.id),
+                supplierAllocations: [...priorAllocations, {
+                  supplierId: String(supplier.id), supplierName: supplier.name || '',
+                  supplierBillId: String(bill.id), quantity: sale.quantity
+                }]
+              };
+            })
+          };
+        });
+      }
+      if (!recovered.size) continue;
+      nextSuppliers = nextSuppliers.map(record => String(record.id) !== String(supplier.id) ? record : {
+        ...record,
+        purchaseBills: (record.purchaseBills || []).map(existingBill => String(existingBill.id) !== String(bill.id) ? existingBill : {
+          ...existingBill,
+          lines: (existingBill.lines || []).map(existingLine => {
+            const productId = recovered.get(String(existingLine.lineId || ''));
+            return productId ? {
+              ...existingLine, productId, mappedProductName: nextInventory.find(product => String(product.id) === productId)?.name || existingLine.productName,
+              productMappingStatus: 'mapped', inventoryRecovery: 'created'
+            } : existingLine;
+          })
+        })
+      });
+    }
+  }
+  return { inventory: nextInventory, suppliers: nextSuppliers, invoices: nextInvoices, createdCount, linkedSalesCount };
 };

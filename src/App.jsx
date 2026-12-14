@@ -1098,6 +1098,7 @@ export default function App() {
             inventory={inventory}
             setInventory={setInventory}
             invoices={invoices}
+            setInvoices={setInvoices}
             role={role}
           />
         )}
