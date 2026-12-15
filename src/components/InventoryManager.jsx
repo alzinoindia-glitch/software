@@ -1647,12 +1647,6 @@ export default function InventoryManager({
                     Hidden from alzino.shop
                   </span>
                 )}
-                {getProductSellingPrice(item) <= 0 && Number(item.stock) > 0 && (
-                  <span style={{ alignSelf: 'flex-start', fontSize: '0.66rem', fontWeight: 800, color: 'var(--status-amber)', background: 'var(--status-amber-bg)', padding: '0.12rem 0.45rem', borderRadius: '999px' }}>
-                    Add price to list
-                  </span>
-                )}
-
                 {/* Variant Specs: Colour / RAM / Storage / IMEIs */}
                 <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', flexWrap: 'wrap' }}>
                   {(item.subCategory || item.capacity) && <span style={{ fontSize: '0.68rem', fontWeight: 700, background: 'rgba(12, 91, 67, 0.08)', color: 'var(--accent-primary)', padding: '0.12rem 0.45rem', borderRadius: '12px' }}>{[item.subCategory, item.capacity].filter(Boolean).join(' · ')}</span>}
@@ -1782,9 +1776,7 @@ export default function InventoryManager({
                       letterSpacing: '-0.02em',
                       color: 'var(--accent-primary)'
                     }}>
-                      {sellingPrice > 0 ? `₹${sellingPrice.toLocaleString()}` : role === 'admin' ? (
-                        <button type="button" onClick={() => openEditModal(item)} className="btn-outline" style={{ padding: '0.28rem 0.5rem', fontSize: '0.75rem' }}>Set selling price</button>
-                      ) : 'Selling price not set'}
+                      {sellingPrice > 0 ? `₹${sellingPrice.toLocaleString()}` : '—'}
                     </span>
                     {hasValidMrp && (
                       <span style={{
@@ -1982,7 +1974,6 @@ export default function InventoryManager({
                       <div style={{ fontWeight: 800, color: 'var(--text-primary)' }}>{item.name}</div>
                       <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', marginTop: '0.15rem', flexWrap: 'wrap' }}>
                         {item.storefrontVisibilitySet === true && item.isPublished === false && <span style={{ fontSize: '0.62rem', fontWeight: 800, color: 'var(--status-amber)', background: 'var(--status-amber-bg)', padding: '0.1rem 0.35rem', borderRadius: '999px' }}>Hidden online</span>}
-                        {getProductSellingPrice(item) <= 0 && stock > 0 && <span style={{ fontSize: '0.62rem', fontWeight: 800, color: 'var(--status-amber)', background: 'var(--status-amber-bg)', padding: '0.1rem 0.35rem', borderRadius: '999px' }}>Add price to list</span>}
                         <span style={{ fontSize: '0.68rem', color: 'var(--accent-primary)', fontFamily: 'var(--font-mono)' }}>
                           {item.brand || 'BRAND TO VERIFY'}
                         </span>
@@ -2050,9 +2041,7 @@ export default function InventoryManager({
                           fontSize: '0.92rem',
                           color: 'var(--accent-primary)'
                         }}>
-                          {getProductSellingPrice(item) > 0 ? `₹${getProductSellingPrice(item).toLocaleString()}` : role === 'admin' ? (
-                            <button type="button" onClick={() => openEditModal(item)} className="btn-outline" style={{ padding: '0.22rem 0.4rem', fontSize: '0.7rem' }}>Set price</button>
-                          ) : 'Not set'}
+                          {getProductSellingPrice(item) > 0 ? `₹${getProductSellingPrice(item).toLocaleString()}` : '—'}
                         </span>
                         {item.offer && (
                           <span className="gold-discount-badge" style={{
