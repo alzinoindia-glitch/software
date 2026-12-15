@@ -22,11 +22,12 @@ test('matches same product and purchase cost while preserving the existing produ
   }, 'SUP-1'), existing);
 });
 
-test('keeps the same product separate when its supplier cost changes', () => {
-  assert.equal(findSupplierIntakeMatch([product()], {
+test('keeps the same product linked when its supplier cost changes', () => {
+  const existing = product();
+  assert.equal(findSupplierIntakeMatch([existing], {
     name: 'Samsung Washing Machine WPL 73641/42', unitCost: 4490,
     unitCostIncludesGst: true, gstRate: 18
-  }, 'SUP-1'), null);
+  }, 'SUP-1'), existing);
 });
 
 test('does not merge products from different GST tax classes', () => {
@@ -36,7 +37,7 @@ test('does not merge products from different GST tax classes', () => {
   }, 'SUP-1'), null);
 });
 
-test('matches a supplier bill alias only for the same supplier and cost', () => {
+test('matches a supplier bill alias for the same supplier even when its cost changes', () => {
   const existing = product({ name: 'Samsung Washing Machine WPL 73641/42', supplierPurchases: [
     { supplierId: 'SUP-1', supplierProductName: 'SWM WPL 73641/42', unitCost: 4290, unitCostEntered: 4290, unitCostIncludesGst: true, gstRate: 18 }
   ] });
@@ -45,7 +46,10 @@ test('matches a supplier bill alias only for the same supplier and cost', () => 
   }, 'SUP-1'), existing);
   assert.equal(findSupplierIntakeMatch([existing], {
     name: 'SWM WPL 73641/42', unitCost: 4390, unitCostIncludesGst: true, gstRate: 18
-  }, 'SUP-1'), null);
+  }, 'SUP-1'), existing);
+  assert.equal(findSupplierIntakeMatch([existing], {
+    name: 'SWM WPL 73641/42', unitCost: 4290, unitCostIncludesGst: true, gstRate: 18
+  }, 'SUP-2'), null);
 });
 
 test('does not silently choose between duplicate same-cost products', () => {
