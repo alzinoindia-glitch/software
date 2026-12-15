@@ -216,6 +216,22 @@ test('recovery reconciles already-created recovered items with a clear one-chara
   assert.equal(repeated.invoices[0].items[0].supplierAllocations.length, 1);
 });
 
+test('recovery restores a missing price on an existing stock item from a unique priced match', () => {
+  const suppliers = [{ id: 'S1', name: 'Vijay Enterprises', purchaseBills: [{
+    id: 'B37', date: '2026-12-10', lines: [{ lineId: 'L1', productId: 'CURRENT', productName: 'Butterfly Rhino 500W', quantity: 4, unitCostEntered: 2150 }]
+  }] }];
+  const inventory = [
+    { id: 'CURRENT', name: 'Butterfly Rhino 500W', stock: 2, buyCostEntered: 2150, sellPrice: 0, supplierPurchases: [] },
+    { id: 'SAVED', name: 'Butterfly Rhino 500W', stock: 0, buyCostEntered: 2100, sellPrice: 7490, supplierPurchases: [] }
+  ];
+
+  const result = recoverUnlinkedHistoricalSupplierLines({ inventory, suppliers, invoices: [] });
+  assert.equal(result.inventory[0].sellPrice, 7490);
+  assert.equal(result.inventory[0].stock, 2);
+  assert.equal(result.inventory[0].buyCostEntered, 2150);
+  assert.equal(result.restoredSellingPriceCount, 1);
+});
+
 test('recovery reconciles sales against an existing manually added inventory product', () => {
   const suppliers = [{ id: 'S1', name: 'Vijay Enterprises', purchaseBills: [{
     id: 'B37', date: '2026-12-10', lines: [{ lineId: 'L1', productId: 'MANUAL-1', productName: 'Butterfly Rhino 500W', quantity: 4, unitCost: 2150 }]

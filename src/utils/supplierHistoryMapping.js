@@ -46,7 +46,9 @@ export const findHistoricalBillProductMatch = (line, inventory = []) => {
   const exactNameCandidates = exactName.size
     ? inventory.filter(product => tokenSimilarity(line?.productName, product.name) === 1)
     : [];
-  if (exactNameCandidates.length === 1) return { product: exactNameCandidates[0], confidence: 'unique-exact-name' };
+  if (exactNameCandidates.length === 1 && (!getProductCost(exactNameCandidates[0]) || hasSameCost(line, exactNameCandidates[0]))) {
+    return { product: exactNameCandidates[0], confidence: getProductCost(exactNameCandidates[0]) ? 'exact-name-and-cost' : 'unique-exact-name' };
+  }
   const exactNameMatches = exactNameCandidates.filter(product => !getProductCost(product) || hasSameCost(line, product));
   if (exactNameMatches.length === 1) return { product: exactNameMatches[0], confidence: 'exact-name-and-cost' };
   if (exactNameCandidates.length) return null;
@@ -533,34 +535,42 @@ export const recoverUnlinkedHistoricalSupplierLines = ({ inventory = [], supplie
     }
   }
 
-  // Historical recovery can create a REC-* row after the same item was
-  // already listed in inventory. Reuse the owner's saved retail price when a
-  // unique, exact product identity exists. This repairs only the retail
-  // fields: supplier cost, quantities, sales, and product identity stay as-is.
+  // Supplier recovery can leave either a new REC-* row or an existing
+  // inventory row without its retail price. Reuse the owner's saved price
+  // when a supplier bill line identifies one unique existing product. This
+  // repairs only retail fields; it never infers a price from supplier cost,
+  // MRP, stock, or sales.
   nextInventory = nextInventory.map(product => {
-    const isRecoveredProduct = String(product.id || '').startsWith('REC-')
-      || (product.supplierPurchases || []).some(purchase => purchase.source === 'automatic-historical-bill-recovery');
-    if (!isRecoveredProduct || getProductSellingPrice(product) > 0) return product;
+    if (getProductSellingPrice(product) > 0) return product;
 
     const billLine = nextSuppliers.flatMap(record => record.purchaseBills || [])
       .flatMap(bill => bill.lines || [])
       .find(line => String(line.productId || '') === String(product.id));
     if (!billLine) return product;
 
-    const candidates = nextInventory.filter(candidate => candidate.id !== product.id && Number(candidate.sellPrice) > 0);
+    const candidates = nextInventory.filter(candidate => candidate.id !== product.id && getProductSellingPrice(candidate) > 0);
     const match = findHistoricalBillProductMatch({
       ...billLine,
       productId: '',
       productName: billLine.productName || product.name
     }, candidates);
-    if (!match) return product;
+    // A changing supplier rate must not merge stock records, but it also
+    // should not erase the owner's retail price for the same uniquely named
+    // product. This fallback copies only the retail fields and never changes
+    // supplier cost or stock linkage.
+    const exactPricedNameMatches = candidates.filter(candidate => tokenSimilarity(
+      billLine.productName || product.name,
+      candidate.name
+    ) === 1);
+    const priceSource = match?.product || (exactPricedNameMatches.length === 1 ? exactPricedNameMatches[0] : null);
+    if (!priceSource) return product;
 
     restoredSellingPriceCount += 1;
     return {
       ...product,
-      sellPrice: getProductSellingPrice(match.product),
-      sellPriceIncludesGst: typeof match.product.sellPriceIncludesGst === 'boolean'
-        ? match.product.sellPriceIncludesGst
+      sellPrice: getProductSellingPrice(priceSource),
+      sellPriceIncludesGst: typeof priceSource.sellPriceIncludesGst === 'boolean'
+        ? priceSource.sellPriceIncludesGst
         : product.sellPriceIncludesGst,
       needsSellingPrice: false
     };
