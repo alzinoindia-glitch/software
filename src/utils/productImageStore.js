@@ -268,25 +268,25 @@ export const getPublishedProductImageUrls = async (organizationId, products = []
     }
   }));
 
-  publishedProducts.forEach(product => {
-    if (!product?.id) return;
-    const shouldPublish = Number(product.stock) > 0 && product.isPublished !== false && product.status !== 'Archived';
-    if (!shouldPublish) return;
-    IMAGE_SIDES.forEach(side => {
-      if (product.images?.[side] === false) return;
-      const inlineImage = side === 'front'
-        ? (product.frontImage || product.image)
-        : product.backImage;
-      const hasLocalImage = localImages.has(`${product.id}:${side}`);
-      const hasImage = Boolean(product.images?.[side] || hasLocalImage || (typeof inlineImage === 'string' && inlineImage.startsWith('data:image/')));
-      if (!hasImage) return;
-      const imageSource = imageSources.get(`${product.id}:${side}`);
+  await Promise.all(publishedProducts.flatMap(product => (
+    IMAGE_SIDES.filter(side => product.images?.[side] !== false).map(async side => {
+      const key = `${product.id}:${side}`;
       const path = remotePath(organizationId, product.id, side);
-      if (imageSource && uploadedImageSignatures.get(path) !== imageSignature(imageSource)) return;
-      const { data } = client.storage.from('product-images').getPublicUrl(remotePath(organizationId, product.id, side));
+      const imageSource = imageSources.get(key);
+      let confirmedInStorage = Boolean(imageSource && uploadedImageSignatures.get(path) === imageSignature(imageSource));
+      if (!confirmedInStorage && !imageSource && product.images?.[side]) {
+        try {
+          const { data, error } = await client.storage.from('product-images').createSignedUrl(path, 3600);
+          confirmedInStorage = !error && Boolean(data?.signedUrl);
+        } catch {
+          confirmedInStorage = false;
+        }
+      }
+      if (!confirmedInStorage) return;
+      const { data } = client.storage.from('product-images').getPublicUrl(path);
       if (data?.publicUrl) imageUrls.set(String(product.id), imageUrls.get(String(product.id)) || data.publicUrl);
-    });
-  });
+    })
+  )));
   return imageUrls;
 };
 
