@@ -248,10 +248,10 @@ export const syncPublishedCatalog = (inventory = []) => {
         const stock = Math.max(0, Number(item.stock) || 0);
         const sellPrice = getProductSellingPrice(item);
         const imageCandidates = [item.imageUrl, item.publicImageUrl, item.image];
-        const publicImage = imageCandidates
+        const publicImage = catalogImageUrls.get(String(item.id)) || imageCandidates
           .find(image => typeof image === 'string' && /^https?:\/\//i.test(image) && !/\/storage\/v1\/object\/sign\//i.test(image)) ||
           imageCandidates.map(getPublicProductImageUrlFromSignedUrl).find(Boolean) ||
-          catalogImageUrls.get(String(item.id)) || null;
+          null;
         const publicSpecifications = sanitizePublicSpecifications(item.specifications);
         const specifications = { ...(publicSpecifications && typeof publicSpecifications === 'object' && !Array.isArray(publicSpecifications) ? publicSpecifications : {}) };
         ['ram', 'storage', 'capacity', 'color'].forEach(key => {
