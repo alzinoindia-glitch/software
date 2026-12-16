@@ -90,6 +90,18 @@ html, body, #root {
   box-sizing: border-box;
 }
 
+/* A hidden horizontal overflow on the page root creates a nested scrollport
+   that prevents the customer storefront's sticky header from following the
+   viewport on mobile. `clip` keeps horizontal overflow contained without
+   changing the vertical scroll container. */
+@supports (overflow-x: clip) {
+  html:has(.storefront-root),
+  body:has(.storefront-root),
+  #root:has(.storefront-root) {
+    overflow-x: clip;
+  }
+}
+
 body {
   font-family: var(--font-body);
   background-color: var(--bg-main);
