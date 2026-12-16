@@ -229,14 +229,23 @@ export const getPublishedProductImageUrls = async (organizationId, products = []
   if (!client || !organizationId) return new Map();
   const imageUrls = new Map();
   const localImages = new Map();
+  const imageSources = new Map();
 
   const publishedProducts = products.filter(product => (
     product?.id && Number(product.stock) > 0 && product.isPublished !== false && product.status !== 'Archived'
   ));
   await Promise.all(publishedProducts.flatMap(product => (
     IMAGE_SIDES.filter(side => product.images?.[side] !== false).map(async side => {
+      const key = `${product.id}:${side}`;
       const image = await getLocalProductImage(product.id, side);
-      if (image) localImages.set(`${product.id}:${side}`, image);
+      if (image) localImages.set(key, image);
+      const inlineImage = side === 'front'
+        ? (product.frontImage || product.image)
+        : product.backImage;
+      if (image) imageSources.set(key, image);
+      else if (typeof inlineImage === 'string' && inlineImage.startsWith('data:image/')) {
+        imageSources.set(key, inlineImage);
+      }
     })
   )));
 
@@ -244,18 +253,15 @@ export const getPublishedProductImageUrls = async (organizationId, products = []
   // public catalog URL was generated before the object existed in Storage, so
   // other browsers showed a broken image. Upload each local photo once before
   // publishing its public URL.
-  await Promise.all([...localImages.entries()].map(async ([key, image]) => {
+  await Promise.all([...imageSources.entries()].map(async ([key, image]) => {
     const separator = key.lastIndexOf(':');
     const productId = key.slice(0, separator);
     const side = key.slice(separator + 1);
     const path = remotePath(organizationId, productId, side);
     if (uploadedImageSignatures.get(path) === imageSignature(image)) return;
     try {
-      const { data, error } = await client.storage.from('product-images').createSignedUrl(path, 3600);
-      if (!error && data?.signedUrl) {
-        uploadedImageSignatures.set(path, imageSignature(image));
-        return;
-      }
+      // Upload even when an object exists: it may be an older photo.
+      // Successful uploads are cached by signature for the rest of this tab.
       await uploadRemoteImage(organizationId, productId, side, image);
     } catch (error) {
       console.warn('[ProductImages] Could not publish saved product photo:', error.message);
@@ -274,9 +280,9 @@ export const getPublishedProductImageUrls = async (organizationId, products = []
       const hasLocalImage = localImages.has(`${product.id}:${side}`);
       const hasImage = Boolean(product.images?.[side] || hasLocalImage || (typeof inlineImage === 'string' && inlineImage.startsWith('data:image/')));
       if (!hasImage) return;
-      const localImage = localImages.get(`${product.id}:${side}`);
+      const imageSource = imageSources.get(`${product.id}:${side}`);
       const path = remotePath(organizationId, product.id, side);
-      if (localImage && uploadedImageSignatures.get(path) !== imageSignature(localImage)) return;
+      if (imageSource && uploadedImageSignatures.get(path) !== imageSignature(imageSource)) return;
       const { data } = client.storage.from('product-images').getPublicUrl(remotePath(organizationId, product.id, side));
       if (data?.publicUrl) imageUrls.set(String(product.id), imageUrls.get(String(product.id)) || data.publicUrl);
     });
