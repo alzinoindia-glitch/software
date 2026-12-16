@@ -31,6 +31,39 @@ const tokenSimilarity = (left, right) => {
 const getLineCost = line => Number(line?.unitCostEntered ?? line?.unitCost ?? 0);
 const getProductCost = product => Number(product?.buyCostEntered ?? product?.buyPrice ?? product?.buyCost ?? 0);
 const hasSameCost = (line, product) => Math.abs(getLineCost(line) - getProductCost(product)) < 0.01;
+const normalizeExactName = value => [...canonicalTokens(value)].sort().join(' ');
+
+// A recorded retail rate on a completed sale is reliable evidence of the
+// owner's selling price. Match by product ID first; allow exact normalized
+// names only when the inventory name is unique.
+const findRecordedSalePrice = (product, inventory, invoices = []) => {
+  const normalizedName = normalizeExactName(product?.name);
+  const uniqueName = normalizedName && inventory.filter(candidate =>
+    normalizeExactName(candidate?.name) === normalizedName
+  ).length === 1;
+  const sales = [];
+  invoices.forEach((invoice, invoiceIndex) => {
+    if (/return|replacement|credit/i.test(String(invoice?.invoiceType || ''))) return;
+    (invoice?.items || []).forEach((item, itemIndex) => {
+      const itemId = String(item?.productId || item?.id || '');
+      const matchesId = itemId && itemId === String(product?.id || '');
+      const matchesName = uniqueName && normalizeExactName(item?.name || item?.productName) === normalizedName;
+      if (!matchesId && !matchesName) return;
+      const rate = Number(item?.rate ?? item?.sellPrice ?? item?.sellingPrice ?? 0);
+      if (!Number.isFinite(rate) || rate <= 0) return;
+      sales.push({
+        rate,
+        date: String(invoice?.date || ''),
+        invoiceNo: String(invoice?.invoiceNo || ''),
+        priceIncludesGst: typeof item?.priceIncludesGst === 'boolean'
+          ? item.priceIncludesGst
+          : invoice?.priceIncludesGst
+      });
+    });
+  });
+  sales.sort((a, b) => a.date.localeCompare(b.date) || a.invoiceNo.localeCompare(b.invoiceNo));
+  return sales[sales.length - 1] || null;
+};
 
 /** Resolve a legacy bill line to one current product only when name/model and
  * the recorded unit purchase cost provide a unique, strong match. */
@@ -536,10 +569,10 @@ export const recoverUnlinkedHistoricalSupplierLines = ({ inventory = [], supplie
   }
 
   // Supplier recovery can leave either a new REC-* row or an existing
-  // inventory row without its retail price. Reuse the owner's saved price
-  // when a supplier bill line identifies one unique existing product. This
-  // repairs only retail fields; it never infers a price from supplier cost,
-  // MRP, stock, or sales.
+  // inventory row without its retail price. Prefer the owner's saved price on
+  // a uniquely identified inventory match. If no such row exists, a recorded
+  // sale rate for the same product is evidence of the price actually used.
+  // Never infer a retail price from supplier cost, MRP, or stock.
   nextInventory = nextInventory.map(product => {
     if (getProductSellingPrice(product) > 0) return product;
 
@@ -563,15 +596,20 @@ export const recoverUnlinkedHistoricalSupplierLines = ({ inventory = [], supplie
       candidate.name
     ) === 1);
     const priceSource = match?.product || (exactPricedNameMatches.length === 1 ? exactPricedNameMatches[0] : null);
-    if (!priceSource) return product;
+    const recordedSale = priceSource ? null : findRecordedSalePrice(product, nextInventory, nextInvoices);
+    const recoveredPrice = priceSource ? getProductSellingPrice(priceSource) : recordedSale?.rate;
+    if (!(recoveredPrice > 0)) return product;
 
     restoredSellingPriceCount += 1;
     return {
       ...product,
-      sellPrice: getProductSellingPrice(priceSource),
-      sellPriceIncludesGst: typeof priceSource.sellPriceIncludesGst === 'boolean'
+      sellPrice: recoveredPrice,
+      sellPriceIncludesGst: typeof priceSource?.sellPriceIncludesGst === 'boolean'
         ? priceSource.sellPriceIncludesGst
-        : product.sellPriceIncludesGst,
+        : typeof recordedSale?.priceIncludesGst === 'boolean'
+          ? recordedSale.priceIncludesGst
+          : product.sellPriceIncludesGst,
+      ...(recordedSale?.invoiceNo ? { sellingPriceRecoveredFromInvoice: recordedSale.invoiceNo } : {}),
       needsSellingPrice: false
     };
   });
