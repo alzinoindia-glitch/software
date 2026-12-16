@@ -204,19 +204,9 @@ export default function App() {
   const [cloudSyncStatus, setCloudSyncStatus] = useState({});
   const [isOnline, setIsOnline] = useState(() => typeof navigator === 'undefined' || navigator.onLine !== false);
   const [customOptionsRevision, setCustomOptionsRevision] = useState(0);
-  const [cloudRecoveryDrafts, setCloudRecoveryDrafts] = useState(() => {
-    try {
-      return Object.keys(localStorage)
-        .filter(key => key.startsWith('ALZINO_ERP_SYNC_RECOVERY_'))
-        .map(key => {
-          try { return JSON.parse(localStorage.getItem(key)); } catch { return null; }
-        })
-        .filter(draft => draft?.key && draft?.payload != null);
-    } catch {
-      return [];
-    }
-  });
+  const [cloudRecoveryDrafts, setCloudRecoveryDrafts] = useState([]);
   const localRecoveryTimer = useRef(null);
+  const supplierHistoryRecoveryCompleted = useRef(false);
   useEffect(() => {
     let active = true;
     loadCloudRecoveryDrafts().then(drafts => {
@@ -454,7 +444,10 @@ export default function App() {
   // also runs when the admin opens inventory first, and avoids applying a
   // migration to temporary local starter data before cloud hydration.
   useEffect(() => {
-    if (!cloudHydrated || role !== 'admin' || !inventory.length || !suppliers.length) return;
+    if (supplierHistoryRecoveryCompleted.current || !cloudHydrated || role !== 'admin' || !inventory.length || !suppliers.length) return;
+    // This is a one-time migration. Re-running the fuzzy bill and sales scan
+    // after every checkout needlessly stalls the register as stock changes.
+    supplierHistoryRecoveryCompleted.current = true;
     const mapped = autoMapHistoricalSupplierBillLines({ inventory, suppliers });
     const recovered = recoverUnlinkedHistoricalSupplierLines({ inventory: mapped.inventory, suppliers: mapped.suppliers, invoices });
     if (!mapped.mappedCount && !recovered.createdCount && !recovered.linkedSalesCount && !recovered.stockAdjustedCount && !recovered.restoredSellingPriceCount) return;
