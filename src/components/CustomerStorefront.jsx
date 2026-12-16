@@ -1120,7 +1120,8 @@ export default function CustomerStorefront({
             .storefront-brand-location-group { flex: 1; justify-content: space-between; gap: 0.45rem !important; min-width: 0; }
             .storefront-mobile-contact-actions { display: flex !important; align-items: center; gap: 0.4rem; flex-shrink: 0; }
             .storefront-mobile-whatsapp-link { width: 36px; height: 36px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; background: #25D366; color: #FFFFFF; text-decoration: none; box-shadow: 0 2px 6px rgba(37,211,102,0.25); }
-            .storefront-mobile-call-link { min-height: 36px; padding: 0 0.5rem; border-radius: 10px; display: inline-flex; align-items: center; justify-content: center; gap: 0.3rem; background: #F3F4F6; color: #0C5B43; text-decoration: none; font-size: 0.7rem; line-height: 1; font-weight: 800; white-space: nowrap; }
+            .storefront-mobile-call-link { width: 36px; height: 36px; min-height: 36px; padding: 0; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; background: #F3F4F6; color: #0C5B43; text-decoration: none; }
+            .storefront-mobile-call-link span { display: none; }
             .storefront-mobile-category-select { display: block !important; width: 100%; min-height: 46px; box-sizing: border-box; margin-bottom: 0.75rem; padding: 0.7rem 2.4rem 0.7rem 0.8rem; border: 1px solid #D1D5DB; border-radius: 10px; background: #FFFFFF; color: #1F2937; font-size: 0.9rem; font-weight: 700; }
             .storefront-sort-control { width: 100%; box-sizing: border-box; justify-content: space-between !important; margin-top: 0.15rem; }
             .storefront-sort-control select { flex: 1; min-width: 0; max-width: 250px; min-height: 44px; }
