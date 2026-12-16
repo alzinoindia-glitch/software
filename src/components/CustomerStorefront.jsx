@@ -126,6 +126,7 @@ export default function CustomerStorefront({
   const [selectedCategory, setSelectedCategory] = useState('all'); 
   const [searchTerm, setSearchTerm] = useState('');
   const [sortBy, setSortBy] = useState('featured'); 
+  const [visibleProductLimit, setVisibleProductLimit] = useState(40);
   const [selectedProductModal, setSelectedProductModal] = useState(null);
   const [scanAddedNotice, setScanAddedNotice] = useState('');
   const handledScanRef = useRef('');
@@ -146,7 +147,7 @@ export default function CustomerStorefront({
   useEffect(() => {
     if (!showStoreIntro) return undefined;
     try { window.sessionStorage.setItem('alzino-store-intro-seen', '1'); } catch { /* storage may be unavailable */ }
-    const introTimer = window.setTimeout(() => setShowStoreIntro(false), 2400);
+    const introTimer = window.setTimeout(() => setShowStoreIntro(false), 850);
     return () => window.clearTimeout(introTimer);
   }, [showStoreIntro]);
 
@@ -157,6 +158,7 @@ export default function CustomerStorefront({
     let active = true;
     let requestRevision = 0;
     let refreshTimer;
+    let lastRefreshAt = 0;
     const loadCatalog = async () => {
       const revision = ++requestRevision;
       const fetchAllPages = async columns => {
@@ -196,7 +198,12 @@ export default function CustomerStorefront({
     const channel = client.channel('published-store-catalog')
       .on('postgres_changes', { event: '*', schema: 'public', table: 'catalog_products' }, scheduleCatalogRefresh)
       .subscribe();
-    const refreshOnFocus = () => { if (document.visibilityState === 'visible') loadCatalog(); };
+    const refreshOnFocus = () => {
+      const now = Date.now();
+      if (document.visibilityState !== 'visible' || now - lastRefreshAt < 20_000) return;
+      lastRefreshAt = now;
+      loadCatalog();
+    };
     const refreshInterval = window.setInterval(loadCatalog, 60_000);
     window.addEventListener('focus', refreshOnFocus);
     document.addEventListener('visibilitychange', refreshOnFocus);
@@ -638,6 +645,15 @@ export default function CustomerStorefront({
 
     return result;
   }, [liveProducts, selectedCategory, searchTerm, sortBy]);
+
+  useEffect(() => {
+    setVisibleProductLimit(40);
+  }, [selectedCategory, searchTerm, sortBy]);
+
+  const displayedProducts = useMemo(
+    () => filteredProducts.slice(0, visibleProductLimit),
+    [filteredProducts, visibleProductLimit]
+  );
 
   // Quick Category Pills
   const fixedCategories = [
@@ -1481,7 +1497,7 @@ export default function CustomerStorefront({
           </div>
         ) : (
           <div className="storefront-products-grid">
-            {filteredProducts.map(prod => {
+            {displayedProducts.map(prod => {
               const qtyInCart = cart[prod.id] || 0;
               const savings = (prod.mrp && prod.mrp > prod.price) ? prod.mrp - prod.price : 0;
 
@@ -1773,6 +1789,17 @@ export default function CustomerStorefront({
                 </div>
               );
             })}
+          </div>
+        )}
+        {displayedProducts.length < filteredProducts.length && (
+          <div style={{ display: 'flex', justifyContent: 'center', padding: '1rem 0' }}>
+            <button
+              type="button"
+              className="btn-outline"
+              onClick={() => setVisibleProductLimit(limit => Math.min(limit + 40, filteredProducts.length))}
+            >
+              Load more products ({filteredProducts.length - displayedProducts.length} left)
+            </button>
           </div>
         )}
       </section>

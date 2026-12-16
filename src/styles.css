@@ -136,7 +136,7 @@ body.theme-cream header.no-print {
   overflow: hidden;
   color: #fff;
   background: radial-gradient(ellipse at 50% 42%, #17664d 0%, #0b382b 48%, #08271f 100%);
-  animation: storefront-intro-exit 480ms ease 1.9s forwards;
+  animation: storefront-intro-exit 300ms ease 550ms forwards;
 }
 
 .storefront-intro::before,
@@ -147,7 +147,7 @@ body.theme-cream header.no-print {
   border: 1px solid rgba(255, 255, 255, 0.09);
   border-radius: 50%;
   content: '';
-  animation: storefront-intro-ring 2.4s ease-out both;
+  animation: storefront-intro-ring 850ms ease-out both;
 }
 
 .storefront-intro::after {
@@ -168,7 +168,7 @@ body.theme-cream header.no-print {
 
 .storefront-intro-logo {
   filter: drop-shadow(0 8px 24px rgba(0, 0, 0, 0.2));
-  animation: storefront-intro-logo-glow 1.8s ease-in-out infinite alternate;
+  animation: storefront-intro-logo-glow 700ms ease-in-out 2 alternate;
 }
 
 .storefront-intro-welcome {
@@ -190,7 +190,7 @@ body.theme-cream header.no-print {
   color: #e7f2e9;
   font-size: clamp(0.88rem, 1.7vw, 1rem);
   font-weight: 550;
-  animation: storefront-intro-categories-in 650ms 260ms ease both;
+  animation: storefront-intro-categories-in 350ms 120ms ease both;
 }
 
 .storefront-intro-categories span {

@@ -551,6 +551,8 @@ export default function App() {
     let hydrationGeneration = 0;
     let initialHydrationFinished = false;
     let resumeTimer = null;
+    let lastForegroundRefreshAt = 0;
+    let foregroundRefreshInFlight = false;
     setCloudHydrated(false);
     setProductPolicyCleanupReady(false);
     const setters = {
@@ -625,15 +627,25 @@ export default function App() {
     const retryCloudHydration = () => { hydrateCloud(); };
     const refreshWhenForeground = () => {
       if (document.visibilityState === 'hidden' || !initialHydrationFinished) return;
+      // Browsers fire both `focus` and `visibilitychange` when a tab returns.
+      // Re-reading every large store payload twice makes the admin feel slow.
+      const now = Date.now();
+      if (foregroundRefreshInFlight || now - lastForegroundRefreshAt < 30_000) return;
+      lastForegroundRefreshAt = now;
       if (resumeTimer) clearTimeout(resumeTimer);
       resumeTimer = setTimeout(async () => {
         if (cancelled || document.visibilityState === 'hidden') return;
         retryPendingCloudWrites();
-        const result = await pullAllFromCloud(setters);
-        if (!result.success && !cancelled) {
-          window.dispatchEvent(new CustomEvent('alzino-cloud-sync-status', {
-            detail: { key: 'CLOUD', status: 'paused', message: result.reason || (result.error ? getCloudSyncMessage(result.error, { online: typeof navigator === 'undefined' || navigator.onLine !== false, operation: 'load' }) : 'Waiting for cloud connection.'), at: new Date().toISOString() }
-          }));
+        foregroundRefreshInFlight = true;
+        try {
+          const result = await pullAllFromCloud(setters);
+          if (!result.success && !cancelled) {
+            window.dispatchEvent(new CustomEvent('alzino-cloud-sync-status', {
+              detail: { key: 'CLOUD', status: 'paused', message: result.reason || (result.error ? getCloudSyncMessage(result.error, { online: typeof navigator === 'undefined' || navigator.onLine !== false, operation: 'load' }) : 'Waiting for cloud connection.'), at: new Date().toISOString() }
+            }));
+          }
+        } finally {
+          foregroundRefreshInFlight = false;
         }
       }, 250);
     };
