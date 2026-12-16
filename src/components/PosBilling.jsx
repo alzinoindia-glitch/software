@@ -1,7 +1,7 @@
 import { getLocalDateString } from '../utils/dateUtils';
 import { getNextInvoiceNumber } from '../utils/invoiceNumbering';
 import { hasInvoiceStockChanges, reconcileCustomerAfterInvoiceEdit } from '../utils/invoiceEditAccounting';
-import React, { lazy, Suspense, useState, useEffect, useRef, useMemo } from 'react';
+import React, { lazy, Suspense, useState, useEffect, useRef, useMemo, useDeferredValue } from 'react';
 import { 
   Search, 
   ShoppingCart, 
@@ -119,7 +119,7 @@ export default function PosBilling({
   const [selectedCategory, setSelectedCategory] = useState('All');
   const [selectedSubcategory, setSelectedSubcategory] = useState('All');
   const [cart, setCart] = useState([]);
-  const [catalogLimit, setCatalogLimit] = useState(80);
+  const [catalogLimit, setCatalogLimit] = useState(48);
   
   // Billing Type: GST Invoice vs Non-GST Estimate
   const [billingType, setBillingType] = useState('gst'); // 'gst' | 'non-gst'
@@ -237,6 +237,7 @@ export default function PosBilling({
   // Tax Filter: 'all' | 'gst' | 'non-gst'
   const [posTaxFilter, setPosTaxFilter] = useState('all');
   const [showPosCameraScanner, setShowPosCameraScanner] = useState(false);
+  const deferredSearchTerm = useDeferredValue(searchTerm);
 
   // Keep the POS category picker limited to the standard stock groups.
   const categories = useMemo(() => {
@@ -276,11 +277,12 @@ export default function PosBilling({
     ].filter(value => value != null && value !== '').join(' '));
     return { item, searchableText };
   }), [inventory]);
+  const inventoryById = useMemo(() => new Map(inventory.map(item => [item.id, item])), [inventory]);
 
   // Search all products by their labels and identifiers, regardless of the
   // current browse category or GST chip. Those filters still apply to browsing.
   const filteredProducts = useMemo(() => {
-    const query = normalizePosSearch(searchTerm);
+    const query = normalizePosSearch(deferredSearchTerm);
     const queryWords = query ? query.split(/\s+/).filter(Boolean) : [];
     return productSearchIndex.filter(({ item, searchableText }) => {
       const matchesCategory = selectedCategory === 'All' || getPosCategoryBucket(item) === selectedCategory;
@@ -295,11 +297,11 @@ export default function PosBilling({
       if (queryWords.length) return queryWords.every(word => searchableText.includes(word));
       return matchesCategory && matchesSubcategory && matchesTax;
     });
-  }, [productSearchIndex, selectedCategory, selectedSubcategory, posTaxFilter, searchTerm]);
+  }, [productSearchIndex, selectedCategory, selectedSubcategory, posTaxFilter, deferredSearchTerm]);
 
   useEffect(() => {
-    setCatalogLimit(80);
-  }, [selectedCategory, selectedSubcategory, posTaxFilter, searchTerm]);
+    setCatalogLimit(48);
+  }, [selectedCategory, selectedSubcategory, posTaxFilter, deferredSearchTerm]);
 
   const visibleProducts = useMemo(
     () => filteredProducts.slice(0, catalogLimit),
@@ -767,40 +769,57 @@ export default function PosBilling({
 
   // Calculations
   const isNonGst = billingType === 'non-gst';
-  const saleLines = cart.map(item => {
-    const linePriceIncludesGst = getPosPriceIncludesGst(item, priceIncludesGst);
-    const lineIsGst = getPosIsGst(item);
+  const saleTotals = useMemo(() => {
+    const saleLines = cart.map(item => {
+      const linePriceIncludesGst = getPosPriceIncludesGst(item, priceIncludesGst);
+      const lineIsGst = getPosIsGst(item);
+      return {
+        item,
+        priceIncludesGst: linePriceIncludesGst,
+        isGst: lineIsGst,
+        totals: getSalePriceBreakdown(item.rate, item.qty, getPosGstRate(item), linePriceIncludesGst, lineIsGst)
+      };
+    });
+    const undiscountedGross = saleLines.reduce((sum, line) => sum + line.totals.gross, 0);
+    const appliedDiscount = Math.min(undiscountedGross, Math.max(0, Number(discount) || 0));
+    const discountedTotals = applySaleDiscount(saleLines.map(line => line.totals), appliedDiscount);
+    const discountedSaleLines = saleLines.map((line, index) => ({ ...line, totals: discountedTotals[index] }));
+    const costByItemId = new Map();
+    let totalProfit = 0;
+    let totalProfitCostBasis = 0;
+    let totalCostCoverage = true;
+    for (const line of discountedSaleLines) {
+      const item = line.item;
+      const cost = getCartCostBreakdown(item);
+      costByItemId.set(item.id, cost);
+      totalProfit += getGrossSaleProfit(line.totals.gross, cost.profitCostTotal);
+      totalProfitCostBasis += cost.profitCostTotal;
+      totalCostCoverage &&= Number(item.buyPrice || 0) > 0 || Number(item.buyCostBase || 0) > 0 || (item.allTrackedUnits || []).some(unit =>
+        Number(unit.purchaseCost || unit.purchaseCostEntered || unit.unitRecord?.purchaseCost || unit.unitRecord?.purchaseCostEntered || 0) > 0
+      );
+    }
+    const totalTaxable = discountedSaleLines.reduce((sum, line) => sum + line.totals.taxable, 0);
+    const gstTaxable = discountedSaleLines.reduce((sum, line) => sum + (line.isGst ? line.totals.taxable : 0), 0);
+    const nonGstGross = discountedSaleLines.reduce((sum, line) => sum + (!line.isGst ? line.totals.gross : 0), 0);
+    const hasGstItems = saleLines.some(line => line.isGst);
+    const hasNonGstItems = saleLines.some(line => !line.isGst);
+    const totalGst = discountedSaleLines.reduce((sum, line) => sum + line.totals.gst, 0);
+    const grandTotal = discountedSaleLines.reduce((sum, line) => sum + line.totals.gross, 0);
     return {
-      item,
-      priceIncludesGst: linePriceIncludesGst,
-      isGst: lineIsGst,
-      totals: getSalePriceBreakdown(item.rate, item.qty, getPosGstRate(item), linePriceIncludesGst, lineIsGst)
+      saleLines, discountedSaleLines, costByItemId, undiscountedGross, appliedDiscount,
+      totalTaxable, gstTaxable, nonGstGross, hasGstItems, hasNonGstItems,
+      subtotalBeforeTax: hasGstItems ? gstTaxable : totalTaxable,
+      totalGst, grandTotal, totalProfit, totalProfitCostBasis, totalCostCoverage
     };
-  });
-  const undiscountedGross = saleLines.reduce((sum, line) => sum + line.totals.gross, 0);
-  const appliedDiscount = Math.min(undiscountedGross, Math.max(0, Number(discount) || 0));
-  const discountedTotals = applySaleDiscount(saleLines.map(line => line.totals), appliedDiscount);
-  const discountedSaleLines = saleLines.map((line, index) => ({ ...line, totals: discountedTotals[index] }));
-  const totalTaxable = discountedSaleLines.reduce((sum, line) => sum + line.totals.taxable, 0);
-  const gstTaxable = discountedSaleLines.filter(line => line.isGst).reduce((sum, line) => sum + line.totals.taxable, 0);
-  const nonGstGross = discountedSaleLines.filter(line => !line.isGst).reduce((sum, line) => sum + line.totals.gross, 0);
-  const hasGstItems = saleLines.some(line => line.isGst);
-  const hasNonGstItems = saleLines.some(line => !line.isGst);
-  const subtotalBeforeTax = hasGstItems ? gstTaxable : totalTaxable;
-  const totalGst = discountedSaleLines.reduce((sum, line) => sum + line.totals.gst, 0);
-  const grandTotal = discountedSaleLines.reduce((sum, line) => sum + line.totals.gross, 0);
-  
-  // Total line profit (for admin mode)
-  const totalProfit = discountedSaleLines.reduce((sum, line) => {
-    const cost = getCartCostBreakdown(line.item);
-    return sum + getGrossSaleProfit(line.totals.gross, cost.profitCostTotal);
-  }, 0);
-  const totalProfitCostBasis = discountedSaleLines.reduce((sum, line) =>
-    sum + getCartCostBreakdown(line.item).profitCostTotal, 0);
-  const totalCostCoverage = discountedSaleLines.every(({ item }) =>
-    Number(item.buyPrice || 0) > 0 || Number(item.buyCostBase || 0) > 0 || (item.allTrackedUnits || []).some(unit =>
-      Number(unit.purchaseCost || unit.purchaseCostEntered || unit.unitRecord?.purchaseCost || unit.unitRecord?.purchaseCostEntered || 0) > 0
-    )
+  }, [cart, priceIncludesGst, discount]);
+  const {
+    saleLines, discountedSaleLines, costByItemId, undiscountedGross, appliedDiscount,
+    totalTaxable, nonGstGross, hasGstItems, hasNonGstItems,
+    subtotalBeforeTax, totalGst, grandTotal, totalProfit, totalProfitCostBasis, totalCostCoverage
+  } = saleTotals;
+  const discountedLineByItemId = useMemo(
+    () => new Map(discountedSaleLines.map(line => [line.item.id, line])),
+    [discountedSaleLines]
   );
 
   // EMI auto-calculated loan amount
@@ -904,18 +923,19 @@ export default function PosBilling({
         return;
       }
     }
+    const currentProductsById = inventoryById;
     const stockChanged = cart.find(cartItem => {
-      const currentProduct = inventory.find(item => item.id === cartItem.id);
+      const currentProduct = currentProductsById.get(cartItem.id);
       return !currentProduct || Number(currentProduct.stock) < Number(cartItem.qty);
     });
     if (stockChanged) {
-      const liveStock = Number(inventory.find(item => item.id === stockChanged.id)?.stock || 0);
+      const liveStock = Number(currentProductsById.get(stockChanged.id)?.stock || 0);
       alert(`Sale not completed: ${stockChanged.name} has only ${liveStock} unit(s) in stock now. Update the bill quantity and try again.`);
       return;
     }
     const unavailableTrackedItem = cart.find(cartItem => {
       if (cartItem.isCustom) return false;
-      const product = inventory.find(item => item.id === cartItem.id);
+      const product = currentProductsById.get(cartItem.id);
       if (!product) return false;
       const availableCodes = new Set([
         ...(product.imeis || []),
@@ -1015,11 +1035,11 @@ export default function PosBilling({
       hidePaymentQr: true,
       notes: invoiceNotes.trim(),
       items: cart.map(item => {
-        const line = discountedSaleLines.find(saleLine => saleLine.item.id === item.id);
+        const line = discountedLineByItemId.get(item.id);
         const linePriceIncludesGst = line?.priceIncludesGst ?? getPosPriceIncludesGst(item, priceIncludesGst);
         const itemIsGst = getPosIsGst(item);
         const tax = line?.totals || getSalePriceBreakdown(item.rate, item.qty, getPosGstRate(item), linePriceIncludesGst, itemIsGst);
-        const cost = getCartCostBreakdown(item);
+        const cost = costByItemId.get(item.id) || getCartCostBreakdown(item);
         return ({
         id: item.id,
         name: item.name,
@@ -1127,27 +1147,30 @@ export default function PosBilling({
     });
 
     // Deduct stock and remove sold IMEIs (skip custom items)
+    const cartById = new Map(cart.filter(item => !item.isCustom).map(item => [item.id, item]));
     setInventory(prev => prev.map(invItem => {
-      const cartItem = cart.find(c => c.id === invItem.id);
+      const cartItem = cartById.get(invItem.id);
       if (cartItem) {
+        const selectedUnitIds = new Set((cartItem.selectedUnitIds || []).map(String));
+        const selectedImeis = new Set((cartItem.selectedImeis || []).map(String));
         const removedUnitImeis = (invItem.units || [])
-          .filter(unit => cartItem.selectedUnitIds?.includes(unit.imei1 || unit.imei2 || unit.serialNumber || unit.barcode))
+          .filter(unit => selectedUnitIds.has(String(unit.imei1 || unit.imei2 || unit.serialNumber || unit.barcode || '')))
           .flatMap(unit => [unit.imei1, unit.imei2, unit.serialNumber].filter(Boolean));
         const remainingImeis = (invItem.imeis || []).filter(
-          im => !cartItem.selectedImeis.includes(im) &&
-            !cartItem.selectedUnitIds?.includes(im) &&
+          im => !selectedImeis.has(String(im)) &&
+            !selectedUnitIds.has(String(im)) &&
             !removedUnitImeis.includes(im)
         );
         const remainingUnits = (invItem.units || []).filter(
-          u => !cartItem.selectedUnitIds?.includes(u.imei1) &&
-            !cartItem.selectedUnitIds?.includes(u.imei2) &&
-            !cartItem.selectedUnitIds?.includes(u.serialNumber) &&
-            !cartItem.selectedUnitIds?.includes(u.barcode) &&
-            !cartItem.selectedImeis.includes(u.imei1) &&
-            !cartItem.selectedImeis.includes(u.imei2) &&
-            !cartItem.selectedImeis.includes(u.serialNumber)
+          u => !selectedUnitIds.has(String(u.imei1 || '')) &&
+            !selectedUnitIds.has(String(u.imei2 || '')) &&
+            !selectedUnitIds.has(String(u.serialNumber || '')) &&
+            !selectedUnitIds.has(String(u.barcode || '')) &&
+            !selectedImeis.has(String(u.imei1 || '')) &&
+            !selectedImeis.has(String(u.imei2 || '')) &&
+            !selectedImeis.has(String(u.serialNumber || ''))
         );
-        const remainingSerialNumbers = (invItem.serialNumbers || []).filter(serial => !cartItem.selectedImeis.includes(serial));
+        const remainingSerialNumbers = (invItem.serialNumbers || []).filter(serial => !selectedImeis.has(String(serial)));
         return {
           ...invItem,
           stock: Number(invItem.stock || 0) - Number(cartItem.qty || 0),
