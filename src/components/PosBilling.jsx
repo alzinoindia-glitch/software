@@ -814,7 +814,7 @@ export default function PosBilling({
   }, [cart, priceIncludesGst, discount]);
   const {
     saleLines, discountedSaleLines, costByItemId, undiscountedGross, appliedDiscount,
-    totalTaxable, gstTaxable, nonGstGross, hasGstItems, hasNonGstItems,
+    totalTaxable, nonGstGross, hasGstItems, hasNonGstItems,
     subtotalBeforeTax, totalGst, grandTotal, totalProfit, totalProfitCostBasis, totalCostCoverage
   } = saleTotals;
   const discountedLineByItemId = useMemo(
