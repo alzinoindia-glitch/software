@@ -59,6 +59,17 @@ import { getSupabaseClient, isSupabaseConfigured } from '../utils/supabaseClient
 import { firstPositiveAmount, getProductSellingPrice, isFeaturePhoneProduct, isSmartphoneProduct, isProductEligibleForStorefront } from '../utils/storefrontProductRules';
 import { getAvailableCategories, isUsedMobileProduct, normalizeProductCategory } from '../utils/customTaxonomy';
 
+const PUBLIC_CATALOG_CACHE_KEY = 'ALZINO_PUBLIC_CATALOG_CACHE';
+
+const readPublicCatalogCache = () => {
+  try {
+    const cached = JSON.parse(window.localStorage.getItem(PUBLIC_CATALOG_CACHE_KEY) || '[]');
+    return Array.isArray(cached) ? cached : [];
+  } catch {
+    return [];
+  }
+};
+
 const getPublicProductFrontImageUrl = (organizationId, productId) => {
   const client = getSupabaseClient();
   if (!client || !organizationId || !productId) return null;
@@ -133,7 +144,9 @@ export default function CustomerStorefront({
   const [isStorefrontScannerOpen, setIsStorefrontScannerOpen] = useState(false);
   const [isMobileMoreOpen, setIsMobileMoreOpen] = useState(false);
   const [isMobileCategoriesOpen, setIsMobileCategoriesOpen] = useState(false);
-  const [publicCatalog, setPublicCatalog] = useState([]);
+  const [publicCatalog, setPublicCatalog] = useState(readPublicCatalogCache);
+  const [catalogLoadState, setCatalogLoadState] = useState(() => readPublicCatalogCache().length ? 'ready' : 'loading');
+  const [catalogRetryKey, setCatalogRetryKey] = useState(0);
   const storePhoneDigits = String(shopConfig.phone || '9121212292').replace(/\D/g, '');
   const storePhoneHref = storePhoneDigits.length === 10 ? `+91${storePhoneDigits}` : `+${storePhoneDigits}`;
   const storePhoneLabel = storePhoneDigits.length === 10
@@ -152,9 +165,15 @@ export default function CustomerStorefront({
   }, [showStoreIntro]);
 
   useEffect(() => {
-    if (!isSupabaseConfigured()) return undefined;
+    if (!isSupabaseConfigured()) {
+      setCatalogLoadState('ready');
+      return undefined;
+    }
     const client = getSupabaseClient();
-    if (!client) return undefined;
+    if (!client) {
+      setCatalogLoadState('error');
+      return undefined;
+    }
     let active = true;
     let requestRevision = 0;
     let refreshTimer;
@@ -186,9 +205,13 @@ export default function CustomerStorefront({
       if (!active || revision !== requestRevision) return;
       if (error) {
         console.warn('[PublicCatalog] Could not load storefront products:', error.message);
+        setCatalogLoadState(readPublicCatalogCache().length ? 'ready' : 'error');
         return;
       }
-      setPublicCatalog(data || []);
+      const products = data || [];
+      setPublicCatalog(products);
+      setCatalogLoadState('ready');
+      try { window.localStorage.setItem(PUBLIC_CATALOG_CACHE_KEY, JSON.stringify(products)); } catch {}
     };
     loadCatalog();
     const scheduleCatalogRefresh = () => {
@@ -215,7 +238,7 @@ export default function CustomerStorefront({
       document.removeEventListener('visibilitychange', refreshOnFocus);
       client.removeChannel(channel);
     };
-  }, []);
+  }, [catalogRetryKey]);
 
   // Quick Commerce Cart State (Blinkit / Zepto / Instamart style)
   const [cart, setCart] = useState({}); // { [productId]: quantity }
@@ -706,10 +729,10 @@ export default function CustomerStorefront({
   );
 
   useEffect(() => {
-    if (selectedCategory !== 'all' && !(categoryCounts[selectedCategory] > 0)) {
+    if (catalogLoadState !== 'loading' && selectedCategory !== 'all' && !(categoryCounts[selectedCategory] > 0)) {
       setSelectedCategory('all');
     }
-  }, [selectedCategory, categoryCounts]);
+  }, [selectedCategory, categoryCounts, catalogLoadState]);
 
   const handleWhatsAppCheckout = () => {
     const targetPhone = '919121212292'; // Destination: 9121212292
@@ -1353,7 +1376,7 @@ export default function CustomerStorefront({
       <section className="storefront-catalog-section" style={{ maxWidth: '1280px', margin: '1.5rem auto 3rem', padding: '1rem', backgroundColor: '#F1EFE5', borderRadius: '16px' }}>
         {/* Mobile category dropdown */}
         <select className="storefront-mobile-category-select" aria-label="Filter products by category" value={selectedCategory} onChange={(event) => setSelectedCategory(event.target.value)} id="storefront-mobile-category">
-          {visibleCategoriesList.map((cat) => <option key={cat.id} value={cat.id}>{cat.label} ({categoryCounts[cat.id] || 0})</option>)}
+          {visibleCategoriesList.map((cat) => <option key={cat.id} value={cat.id}>{cat.label} ({catalogLoadState === 'loading' && !categoryCounts[cat.id] ? '…' : categoryCounts[cat.id] || 0})</option>)}
         </select>
         {/* Category Filter Pills (Placed Above Product Listing) */}
         <div className="storefront-category-pills" style={{
@@ -1402,7 +1425,7 @@ export default function CustomerStorefront({
                       padding: '0.08rem 0.35rem',
                       borderRadius: '999px'
                     }}>
-                      {count}
+                      {catalogLoadState === 'loading' && count === 0 ? '…' : count}
                     </span>
                   )}
                 </button>
@@ -1433,7 +1456,11 @@ export default function CustomerStorefront({
                'Fresh In-Store Showroom Inventory'}
             </h2>
             <span style={{ fontSize: '0.78rem', color: '#6B7280' }}>
-              {filteredProducts.length} items available right now at Old Bus Stand, Bodhan, Nizamabad, Telangana – 503185
+              {catalogLoadState === 'loading' && filteredProducts.length === 0
+                ? 'Loading available products…'
+                : catalogLoadState === 'error' && filteredProducts.length === 0
+                  ? 'Products could not load. Check your connection and retry.'
+                  : `${filteredProducts.length} items available right now at Old Bus Stand, Bodhan, Nizamabad, Telangana – 503185`}
             </span>
           </div>
 
@@ -1474,13 +1501,22 @@ export default function CustomerStorefront({
           }}>
             <Package size={48} color="#9CA3AF" style={{ marginBottom: '0.85rem' }} />
             <h3 style={{ fontSize: '1.15rem', fontWeight: 800, margin: 0, color: '#111827' }}>
-              No items match current filter
+              {catalogLoadState === 'loading' ? 'Loading products…' : catalogLoadState === 'error' ? 'Store products are temporarily unavailable' : 'No items match current filter'}
             </h3>
             <p style={{ fontSize: '0.82rem', color: '#6B7280', maxWidth: '380px', margin: '0.4rem auto 1.25rem' }}>
-              We receive new smartphone stock, accessories and home appliances daily at our Bodhan counter.
+              {catalogLoadState === 'loading'
+                ? 'Getting the latest in-store stock and prices.'
+                : catalogLoadState === 'error'
+                  ? 'Please try again in a moment.'
+                  : 'We receive new smartphone stock, accessories and home appliances daily at our Bodhan counter.'}
             </p>
             <button
-              onClick={() => { setSelectedCategory('all'); setSearchTerm(''); }}
+              onClick={() => {
+                if (catalogLoadState === 'error') {
+                  setCatalogLoadState('loading');
+                  setCatalogRetryKey(value => value + 1);
+                } else { setSelectedCategory('all'); setSearchTerm(''); }
+              }}
               style={{
                 backgroundColor: '#0C5B43',
                 color: '#FFFFFF',
@@ -1492,7 +1528,7 @@ export default function CustomerStorefront({
                 cursor: 'pointer'
               }}
             >
-              View All Products
+              {catalogLoadState === 'error' ? 'Try again' : 'View All Products'}
             </button>
           </div>
         ) : (
