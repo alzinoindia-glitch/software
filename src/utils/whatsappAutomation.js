@@ -1,3 +1,5 @@
+import { isImeiTrackedCategory } from './customTaxonomy';
+
 // ALZINO Automated WhatsApp Customer Hub
 // Automatically generates and opens official branded WhatsApp receipts, repair updates, and Khata payment links
 
@@ -14,13 +16,21 @@ export function generateWhatsAppInvoiceText(invoice, shopConfig = {}) {
   const title = isNonGst ? 'ESTIMATE / CASH MEMO' : 'GST TAX INVOICE';
 
   const itemsList = (invoice.items || []).map((item, idx) => {
-    const imeisStr = (item.imeis && item.imeis.length > 0) ? `\n   IMEI: ${item.imeis.join(', ')}` : '';
+    const identifiers = [item.imeis, item.serialNumbers, item.serialNumber]
+      .flatMap(value => Array.isArray(value) ? value : [value])
+      .map(value => String(value || '').trim())
+      .filter(Boolean);
+    const uniqueIdentifiers = [...new Set(identifiers)];
+    const identifierLabel = isImeiTrackedCategory(item.category) ? 'IMEI' : 'Serial No.';
+    const identifiersStr = uniqueIdentifiers.length
+      ? `\n   ${identifierLabel}: ${uniqueIdentifiers.join(', ')}`
+      : '';
     const warrantyStr = item.warranty ? `\n   Warranty: ${item.warranty}` : '';
     const policies = Array.isArray(item.termsAndConditions)
       ? item.termsAndConditions.map(term => typeof term === 'string' ? term.trim() : term?.text || '').filter(Boolean)
       : typeof item.termsAndConditions === 'string' ? item.termsAndConditions.split(/\r?\n|•/).map(term => term.trim()).filter(Boolean) : [];
     const policiesStr = policies.length ? `\n   Policies: ${policies.join('; ')}` : '';
-    return `${idx + 1}. *${item.name}*\n   Qty: ${item.qty} × ₹${Number(item.rate).toLocaleString('en-IN')}${imeisStr}${warrantyStr}${policiesStr}`;
+    return `${idx + 1}. *${item.name}*\n   Qty: ${item.qty} × ₹${Number(item.rate).toLocaleString('en-IN')}${identifiersStr}${warrantyStr}${policiesStr}`;
   }).join('\n\n');
 
   const paymentMode = invoice.paymentMode || 'Cash';

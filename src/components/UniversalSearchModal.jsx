@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
+import { isImeiTrackedCategory } from '../utils/customTaxonomy';
 import { 
   Search, 
   X, 
@@ -12,6 +13,10 @@ import {
 } from 'lucide-react';
 
 const normalizeSearchText = value => String(value ?? '').toLowerCase().trim();
+const getInventoryIdentifiers = item => [...new Set([
+  ...(Array.isArray(item?.imeis) ? item.imeis : []),
+  ...(Array.isArray(item?.serialNumbers) ? item.serialNumbers : [])
+].map(value => String(value || '').trim()).filter(Boolean))];
 const flattenSearchValues = values => values.flatMap(value => {
   if (value == null || value === '') return [];
   if (Array.isArray(value)) return flattenSearchValues(value);
@@ -190,7 +195,7 @@ export default function UniversalSearchModal({
                               <span className="mono-tag" style={{ background: 'var(--illoca-blue-subtle)', color: 'var(--accent-primary)', fontWeight: 700 }}>
                                 📍 Rack: {item.rack || 'R-01'} | Bin: {item.bin || 'B-01'}
                               </span>
-                              <span>• {item.brand} • {(item.gstRate && item.gstRate > 0) || item.isGst ? 'GST' : 'Non-GST'} • {item.imeis?.length > 0 ? `IMEI: ${item.imeis[0]}` : `Barcode: ${item.barcode}`}</span>
+                              <span>• {item.brand} • {(item.gstRate && item.gstRate > 0) || item.isGst ? 'GST' : 'Non-GST'} • {getInventoryIdentifiers(item).length > 0 ? `${isImeiTrackedCategory(item.category) ? 'IMEI' : 'Serial No.'}: ${getInventoryIdentifiers(item)[0]}` : `Barcode: ${item.barcode}`}</span>
                             </div>
                           </div>
                         </div>
