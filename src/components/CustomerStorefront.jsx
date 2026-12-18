@@ -592,7 +592,8 @@ export default function CustomerStorefront({
     return cartItems.reduce((acc, item) => acc + ((item.mrp || item.price) * item.qty), 0);
   }, [cartItems]);
 
-  const cartSavings = cartMrpTotal - cartSubtotal + spinVoucherDiscount;
+  const cartSavings = cartMrpTotal - cartSubtotal;
+  const totalSavings = cartSavings + spinVoucherDiscount;
   const cartCount = useMemo(() => {
     return Object.values(cart).reduce((a, b) => a + b, 0);
   }, [cart]);
@@ -775,8 +776,8 @@ export default function CustomerStorefront({
     message += `\n-----------------------------------\n`;
     message += `📦 *Total Items:* ${cartCount} unit(s)\n`;
     message += `💰 *Total Enquired Amount:* ₹${cartTotal.toLocaleString('en-IN')}\n`;
-    if (cartSavings > 0) {
-      message += `🎉 *Total Savings:* ₹${cartSavings.toLocaleString('en-IN')}\n`;
+    if (totalSavings > 0) {
+      message += `🎉 *Total Savings:* ₹${totalSavings.toLocaleString('en-IN')}\n`;
     }
     if (spinVoucherDiscount > 0 && spinVoucher) {
       message += `🎡 *Spin & Win voucher:* ${spinVoucher.code} · ${spinVoucher.label} · ${spinVoucher.detail} (-₹${spinVoucherDiscount.toLocaleString('en-IN')})\n`;
@@ -2010,7 +2011,7 @@ export default function CustomerStorefront({
                   {spinVoucher && (
                     <div style={{ padding: '0.7rem 0.8rem', borderRadius: 9, background: '#effaf3', border: '1px solid #b8ddc8', color: '#0C5B43', fontSize: '0.76rem' }}>
                       <strong>Spin & Win · {spinVoucher.code}</strong>
-                      <div style={{ marginTop: 3, color: '#53675d' }}>{spinVoucherDiscount > 0 ? `₹${spinVoucherDiscount.toLocaleString()} discount applied` : `${spinVoucher.label} ${spinVoucher.detail}`}</div>
+                      <div style={{ marginTop: 3, color: '#53675d' }}>{spinVoucherDiscount > 0 ? `Applied to this cart · ${spinVoucher.detail}` : `${spinVoucher.label} ${spinVoucher.detail}`}</div>
                     </div>
                   )}
 
