@@ -236,14 +236,15 @@ export const getPublishedProductImageUrls = async (organizationId, products = []
   ));
   await Promise.all(publishedProducts.flatMap(product => (
     IMAGE_SIDES.filter(side => product.images?.[side] !== false).map(async side => {
+      const key = `${product.id}:${side}`;
       const image = await getLocalProductImage(product.id, side);
-      if (image) localImages.set(`${product.id}:${side}`, image);
+      if (image) localImages.set(key, image);
       const inlineImage = side === 'front'
         ? (product.frontImage || product.image)
         : product.backImage;
-      if (image) imageSources.set(`${product.id}:${side}`, image);
+      if (image) imageSources.set(key, image);
       else if (typeof inlineImage === 'string' && inlineImage.startsWith('data:image/')) {
-        imageSources.set(`${product.id}:${side}`, inlineImage);
+        imageSources.set(key, inlineImage);
       }
     })
   )));
@@ -259,7 +260,7 @@ export const getPublishedProductImageUrls = async (organizationId, products = []
     const path = remotePath(organizationId, productId, side);
     if (uploadedImageSignatures.get(path) === imageSignature(image)) return;
     try {
-      // Upload even if an object already exists: it may be an older photo.
+      // Upload even when an object exists: it may be an older photo.
       // Successful uploads are cached by signature for the rest of this tab.
       await uploadRemoteImage(organizationId, productId, side, image);
     } catch (error) {
