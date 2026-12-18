@@ -135,7 +135,7 @@ create policy "staff read shop spin vouchers"
 on public.spin_vouchers for select to authenticated
 using (
   organization_id = (select private.current_organization_id())
-  and (select private.current_staff_role()) in ('admin', 'cashier')
+  and (select private.current_staff_role()) in ('admin', 'manager')
 );
 
 create or replace function public.redeem_spin_voucher(p_code text, p_invoice_no text)
@@ -150,7 +150,7 @@ begin
   if auth.uid() is null or (select auth.jwt() ->> 'aal') <> 'aal2' then
     raise exception 'A verified staff session is required.' using errcode = '42501';
   end if;
-  if (select private.current_staff_role()) not in ('admin', 'cashier') then
+  if (select private.current_staff_role()) not in ('admin', 'manager') then
     raise exception 'This staff account cannot redeem vouchers.' using errcode = '42501';
   end if;
 
