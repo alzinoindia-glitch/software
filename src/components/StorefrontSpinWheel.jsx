@@ -1,10 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Gift, RotateCw, X, Copy, Check, Sparkles } from 'lucide-react';
+import { Gift, RotateCw, X, Copy, Check } from 'lucide-react';
 import { getProductSellingPrice, isProductEligibleForStorefront } from '../utils/storefrontProductRules';
 import { normalizeProductCategory } from '../utils/customTaxonomy';
+import { getSupabaseClient } from '../utils/supabaseClient';
 
 const FLYER_SEEN_KEY = 'ALZINO_SPIN_FLYER_SEEN_AT';
 const VOUCHER_KEY = 'ALZINO_SPIN_VOUCHER';
+const RETRY_KEY = 'ALZINO_SPIN_RETRY_AVAILABLE';
 const VOUCHER_VALID_MS = 7 * 24 * 60 * 60 * 1000;
 
 export const readSavedSpinVoucher = () => {
@@ -16,7 +18,7 @@ export const readSavedSpinVoucher = () => {
   }
 };
 
-const getPrizeLabel = prize => prize.kind === 'percent'
+const getPrizeLabel = prize => prize.kind === 'retry' ? 'ONE MORE TRY' : prize.kind === 'percent'
   ? `${prize.value}% OFF`
   : `₹${prize.value} OFF`;
 
@@ -63,6 +65,9 @@ export default function StorefrontSpinWheel({ products = [], voucher, onVoucherC
   const [spinning, setSpinning] = useState(false);
   const [wonVoucher, setWonVoucher] = useState(voucher || readSavedSpinVoucher);
   const [copied, setCopied] = useState(false);
+  const [retryAvailable, setRetryAvailable] = useState(() => { try { return window.localStorage.getItem(RETRY_KEY) === 'true'; } catch { return false; } });
+  const [retrySpent, setRetrySpent] = useState(() => { try { return window.localStorage.getItem(`${RETRY_KEY}_SPENT`) === 'true'; } catch { return false; } });
+  const [tryAgainMessage, setTryAgainMessage] = useState(false);
   const spinTimer = useRef(null);
   const stockedGroups = useMemo(() => getStockedProductGroups(products), [products]);
   const prizes = useMemo(() => {
@@ -70,12 +75,14 @@ export default function StorefrontSpinWheel({ products = [], voucher, onVoucherC
       { id: 'bill-50', kind: 'flat', value: 50, minSpend: 999, scope: 'all', maxDiscount: 50, weight: 28, title: '₹50 off', detail: 'on bills above ₹999' },
       { id: 'bill-100', kind: 'flat', value: 100, minSpend: 2499, scope: 'all', maxDiscount: 100, weight: 20, title: '₹100 off', detail: 'on bills above ₹2,499' },
       { id: 'bill-150', kind: 'flat', value: 150, minSpend: 3999, scope: 'all', maxDiscount: 150, weight: 12, title: '₹150 off', detail: 'on bills above ₹3,999' },
+      { id: 'bill-500', kind: 'flat', value: 500, minSpend: 9999, scope: 'all', maxDiscount: 500, weight: 3, title: '₹500 off', detail: 'on bills above ₹9,999' },
+      ...(!retrySpent ? [{ id: 'one-more-try', kind: 'retry', value: 0, minSpend: 0, scope: 'all', maxDiscount: 0, weight: 10, title: 'One more try', detail: 'Spin once more for another reward' }] : []),
     ];
     if (stockedGroups.has('accessories')) available.push({ id: 'accessories-5', kind: 'percent', value: 5, minSpend: 499, scope: 'accessories', maxDiscount: 250, weight: 20, title: '5% off', detail: 'in stock accessories, up to ₹250' });
     if (stockedGroups.has('appliances')) available.push({ id: 'appliances-3', kind: 'percent', value: 3, minSpend: 2999, scope: 'appliances', maxDiscount: 500, weight: 12, title: '3% off', detail: 'in stock appliances, up to ₹500' });
     if (stockedGroups.has('mobiles')) available.push({ id: 'mobiles-3', kind: 'percent', value: 3, minSpend: 4999, scope: 'mobiles', maxDiscount: 500, weight: 8, title: '3% off', detail: 'in stock phones and tablets, up to ₹500' });
     return available;
-  }, [stockedGroups]);
+  }, [stockedGroups, retrySpent]);
   const activeVoucher = voucher || wonVoucher;
   const voucherExpired = activeVoucher && Number(activeVoucher.expiresAt) <= Date.now();
 
@@ -125,6 +132,11 @@ export default function StorefrontSpinWheel({ products = [], voucher, onVoucherC
 
   const spin = () => {
     if (spinning || (activeVoucher && !voucherExpired)) return;
+    if (retryAvailable) {
+      setRetryAvailable(false);
+      setRetrySpent(true);
+      try { window.localStorage.removeItem(RETRY_KEY); window.localStorage.setItem(`${RETRY_KEY}_SPENT`, 'true'); } catch {}
+    }
     const poolSize = prizes.reduce((sum, prize) => sum + prize.weight, 0);
     let pick = Math.random() * poolSize;
     const prizeIndex = prizes.findIndex(prize => (pick -= prize.weight) < 0);
@@ -137,6 +149,14 @@ export default function StorefrontSpinWheel({ products = [], voucher, onVoucherC
     setSpinning(true);
     setRotation(nextRotation);
     spinTimer.current = window.setTimeout(() => {
+      if (winner.kind === 'retry') {
+        setTryAgainMessage(true);
+        setRetryAvailable(true);
+        try { window.localStorage.setItem(RETRY_KEY, 'true'); } catch {}
+        setSpinning(false);
+        return;
+      }
+      setTryAgainMessage(false);
       const issuedAt = Date.now();
       const nextVoucher = {
         code: voucherCode(),
@@ -157,6 +177,16 @@ export default function StorefrontSpinWheel({ products = [], voucher, onVoucherC
         window.localStorage.setItem(VOUCHER_KEY, JSON.stringify(nextVoucher));
         window.localStorage.setItem(FLYER_SEEN_KEY, String(issuedAt));
       } catch {}
+      const supabase = getSupabaseClient();
+      if (supabase) supabase.from('spin_vouchers').insert({
+        code: nextVoucher.code, prize_id: nextVoucher.prizeId, label: nextVoucher.label,
+        detail: nextVoucher.detail, kind: nextVoucher.kind, value: nextVoucher.value,
+        min_spend: nextVoucher.minSpend, scope: nextVoucher.scope,
+        max_discount: nextVoucher.maxDiscount, issued_at: new Date(issuedAt).toISOString(),
+        expires_at: new Date(nextVoucher.expiresAt).toISOString()
+      }).then(({ error }) => {
+        if (error) console.warn('Spin voucher could not be saved for counter redemption.', error.message);
+      });
       setSpinning(false);
     }, 5200);
   };
@@ -189,7 +219,7 @@ export default function StorefrontSpinWheel({ products = [], voucher, onVoucherC
         <div role="presentation" onMouseDown={event => { if (event.target === event.currentTarget && !spinning) setOpen(false); }} style={{ position: 'fixed', inset: 0, zIndex: 10050, display: 'grid', placeItems: 'center', padding: 14, background: 'rgba(13,28,23,.66)', backdropFilter: 'blur(5px)' }}>
           <section className="alzino-spin-dialog" role="dialog" aria-modal="true" aria-labelledby="alzino-spin-title" style={{ position: 'relative', width: 'min(460px, calc(100vw - 28px))', maxHeight: 'calc(100dvh - 34px)', overflowY: 'auto', borderRadius: 24, padding: '24px 22px 22px', background: 'linear-gradient(160deg,#fffdf4,#f6f2e5)', color: '#18352c', boxShadow: '0 24px 80px rgba(0,0,0,.34)', textAlign: 'center' }}>
             <button type="button" onClick={() => !spinning && setOpen(false)} aria-label="Close Spin and Win" style={{ position: 'absolute', top: 13, right: 13, width: 36, height: 36, display: 'grid', placeItems: 'center', background: '#fff', border: '1px solid #ded8c8', borderRadius: 11, cursor: spinning ? 'not-allowed' : 'pointer' }}><X size={19} /></button>
-            <div style={{ display: 'inline-flex', gap: 7, alignItems: 'center', borderRadius: 999, background: '#e2f3ea', color: '#0c5b43', padding: '6px 11px', fontSize: 12, fontWeight: 900, letterSpacing: '.04em' }}><Sparkles size={15} /> ALZINO CUSTOMER REWARDS</div>
+            <div style={{ display: 'inline-flex', alignItems: 'center', borderRadius: 999, background: '#e2f3ea', color: '#0c5b43', padding: '6px 11px', fontSize: 12, fontWeight: 900, letterSpacing: '.04em' }}>ALZINO CUSTOMER REWARDS</div>
             <h2 id="alzino-spin-title" style={{ margin: '13px 38px 5px', fontSize: 27, lineHeight: 1.1, fontWeight: 950 }}>Spin & Win</h2>
             <p style={{ margin: '0 0 17px', color: '#66736c', fontSize: 14 }}>Win a voucher for products currently in stock.</p>
             <div style={{ position: 'relative', width: 284, height: 284, maxWidth: '80vw', maxHeight: '80vw', margin: '0 auto 18px' }}>
@@ -210,11 +240,14 @@ export default function StorefrontSpinWheel({ products = [], voucher, onVoucherC
                 <div style={{ marginTop: 9, fontSize: 12, color: '#63746c' }}>Show this code at the Bodhan counter by {new Date(activeVoucher.expiresAt).toLocaleDateString('en-IN')}.</div>
               </div>
             ) : (
+              <>
+              {tryAgainMessage && <div role="status" style={{ marginBottom: 10, padding: 10, borderRadius: 12, background: '#fff6d8', color: '#73520a', fontWeight: 800 }}>One more try is yours. Spin again!</div>}
               <button type="button" onClick={spin} disabled={spinning} style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 9, width: '100%', minHeight: 50, border: 0, borderRadius: 14, background: spinning ? '#92aa9f' : '#0c5b43', color: '#fff', fontSize: 16, fontWeight: 950, cursor: spinning ? 'wait' : 'pointer', boxShadow: '0 6px 16px rgba(12,91,67,.22)' }}>
-                <RotateCw size={19} style={{ animation: spinning ? 'alzino-wheel-spin-icon 1s linear infinite' : 'none' }} /> {spinning ? 'Spinning…' : 'SPIN NOW'}
+                <RotateCw size={19} style={{ animation: spinning ? 'alzino-wheel-spin-icon 1s linear infinite' : 'none' }} /> {spinning ? 'Spinning…' : retryAvailable ? 'SPIN AGAIN' : 'SPIN NOW'}
               </button>
+              </>
             )}
-            <p style={{ margin: '11px 5px 0', color: '#7b827d', fontSize: 11, lineHeight: 1.45 }}>Voucher valid for 7 days. One active spin voucher per device. Show the code when purchasing in store.</p>
+            <p style={{ margin: '11px 5px 0', color: '#7b827d', fontSize: 11, lineHeight: 1.45 }}>Voucher valid for 7 days. Enter the code at the Bodhan counter when billing.</p>
           </section>
         </div>
       )}
