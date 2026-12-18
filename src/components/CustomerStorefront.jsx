@@ -53,6 +53,7 @@ import {
 } from 'lucide-react';
 import ProductScanDetailsModal from './ProductScanDetailsModal';
 import CameraBarcodeScannerModal from './CameraBarcodeScannerModal';
+import StorefrontSpinWheel, { getSpinVoucherDiscount, readSavedSpinVoucher } from './StorefrontSpinWheel';
 import { findProductFromScan } from '../utils/productTerms';
 import AlzinoLogo from './AlzinoLogo';
 import { getSupabaseClient, isSupabaseConfigured } from '../utils/supabaseClient';
@@ -242,6 +243,7 @@ export default function CustomerStorefront({
 
   // Quick Commerce Cart State (Blinkit / Zepto / Instamart style)
   const [cart, setCart] = useState({}); // { [productId]: quantity }
+  const [spinVoucher, setSpinVoucher] = useState(readSavedSpinVoucher);
   const [isCartOpen, setIsCartOpen] = useState(false);
   const [customerName, setCustomerName] = useState('');
   const [customerPhone, setCustomerPhone] = useState('');
@@ -524,10 +526,14 @@ export default function CustomerStorefront({
 
   // Cart Quantities & Helpers
   const addToCart = (product) => {
-    setCart(prev => ({
-      ...prev,
-      [product.id]: (prev[product.id] || 0) + 1
-    }));
+    const available = Math.max(0, Number(product.stock) || 0);
+    const current = Number(cart[product.id]) || 0;
+    if (available <= current) {
+      setScanAddedNotice(available ? `Only ${available} in stock` : 'Currently out of stock');
+      window.setTimeout(() => setScanAddedNotice(''), 2500);
+      return;
+    }
+    setCart(prev => ({ ...prev, [product.id]: current + 1 }));
   };
 
   // QR links open this public storefront directly. Resolve the product after
@@ -576,15 +582,17 @@ export default function CustomerStorefront({
     }).filter(Boolean);
   }, [cart, liveProducts]);
 
-  const cartTotal = useMemo(() => {
+  const cartSubtotal = useMemo(() => {
     return cartItems.reduce((acc, item) => acc + (item.price * item.qty), 0);
   }, [cartItems]);
+  const spinVoucherDiscount = useMemo(() => getSpinVoucherDiscount(spinVoucher, cartItems), [spinVoucher, cartItems]);
+  const cartTotal = Math.max(0, cartSubtotal - spinVoucherDiscount);
 
   const cartMrpTotal = useMemo(() => {
     return cartItems.reduce((acc, item) => acc + ((item.mrp || item.price) * item.qty), 0);
   }, [cartItems]);
 
-  const cartSavings = cartMrpTotal - cartTotal;
+  const cartSavings = cartMrpTotal - cartSubtotal + spinVoucherDiscount;
   const cartCount = useMemo(() => {
     return Object.values(cart).reduce((a, b) => a + b, 0);
   }, [cart]);
@@ -769,6 +777,9 @@ export default function CustomerStorefront({
     message += `💰 *Total Enquired Amount:* ₹${cartTotal.toLocaleString('en-IN')}\n`;
     if (cartSavings > 0) {
       message += `🎉 *Total Savings:* ₹${cartSavings.toLocaleString('en-IN')}\n`;
+    }
+    if (spinVoucherDiscount > 0 && spinVoucher) {
+      message += `🎡 *Spin & Win voucher:* ${spinVoucher.code} · ${spinVoucher.label} · ${spinVoucher.detail} (-₹${spinVoucherDiscount.toLocaleString('en-IN')})\n`;
     }
     message += `-----------------------------------\n\n`;
 
@@ -1996,6 +2007,13 @@ export default function CustomerStorefront({
                     </div>
                   ))}
 
+                  {spinVoucher && (
+                    <div style={{ padding: '0.7rem 0.8rem', borderRadius: 9, background: '#effaf3', border: '1px solid #b8ddc8', color: '#0C5B43', fontSize: '0.76rem' }}>
+                      <strong>Spin & Win · {spinVoucher.code}</strong>
+                      <div style={{ marginTop: 3, color: '#53675d' }}>{spinVoucherDiscount > 0 ? `₹${spinVoucherDiscount.toLocaleString()} discount applied` : `${spinVoucher.label} ${spinVoucher.detail}`}</div>
+                    </div>
+                  )}
+
                   {/* Optional Customer Contact for WhatsApp Enquiry */}
                   <div style={{
                     backgroundColor: '#F9FAFB',
@@ -2060,6 +2078,12 @@ export default function CustomerStorefront({
                       <div style={{ display: 'flex', justifyContent: 'space-between', color: '#16A34A', fontWeight: 700 }}>
                         <span>ALZINO Counter Discount</span>
                         <span>- ₹{cartSavings.toLocaleString()}</span>
+                      </div>
+                    )}
+                    {spinVoucherDiscount > 0 && spinVoucher && (
+                      <div style={{ display: 'flex', justifyContent: 'space-between', color: '#0C5B43', fontWeight: 800 }}>
+                        <span>Spin & Win · {spinVoucher.code}</span>
+                        <span>- ₹{spinVoucherDiscount.toLocaleString()}</span>
                       </div>
                     )}
                     <div style={{
@@ -2329,6 +2353,7 @@ export default function CustomerStorefront({
         </div>
       </footer>
 
+      <StorefrontSpinWheel products={inventory} voucher={spinVoucher} onVoucherChange={setSpinVoucher} />
     </div>
   );
 }
