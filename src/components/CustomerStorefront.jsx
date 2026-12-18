@@ -779,7 +779,7 @@ export default function CustomerStorefront({
       message += `🎉 *Total Savings:* ₹${cartSavings.toLocaleString('en-IN')}\n`;
     }
     if (spinVoucherDiscount > 0 && spinVoucher) {
-      message += `🎡 *Spin & Win voucher:* ${spinVoucher.code} (-₹${spinVoucherDiscount.toLocaleString('en-IN')})\n`;
+      message += `🎡 *Spin & Win voucher:* ${spinVoucher.code} · ${spinVoucher.label} · ${spinVoucher.detail} (-₹${spinVoucherDiscount.toLocaleString('en-IN')})\n`;
     }
     message += `-----------------------------------\n\n`;
 
