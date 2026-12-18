@@ -22,13 +22,6 @@ const getPrizeLabel = prize => prize.kind === 'retry' ? 'ONE MORE TRY' : prize.k
   ? `${prize.value}% OFF`
   : `₹${prize.value} OFF`;
 
-const voucherCode = () => {
-  const bytes = new Uint8Array(4);
-  if (window.crypto?.getRandomValues) window.crypto.getRandomValues(bytes);
-  else bytes.set(Array.from({ length: 4 }, () => Math.floor(Math.random() * 256)));
-  return `ALZ-${Array.from(bytes, byte => byte.toString(36).padStart(2, '0')).join('').toUpperCase()}`;
-};
-
 const getStockedProductGroups = products => {
   const groups = new Set();
   (products || []).forEach(product => {
@@ -146,9 +139,25 @@ export default function StorefrontSpinWheel({ products = [], voucher, onVoucherC
     const targetAngle = (360 - ((Math.max(0, prizeIndex) + 0.5) * segment)) % 360;
     const change = (targetAngle - currentAngle + 360) % 360;
     const nextRotation = rotation + 6 * 360 + change;
+    const supabase = winner.kind === 'retry' ? null : getSupabaseClient();
+    let voucherRequest = Promise.resolve({ error: new Error('Voucher service is unavailable.'), data: null });
+    if (supabase) {
+      let deviceId = '';
+      try {
+        deviceId = window.localStorage.getItem('ALZINO_SPIN_DEVICE_ID') || '';
+        if (!deviceId) {
+          deviceId = window.crypto?.randomUUID?.() || 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, char => {
+            const value = Math.floor(Math.random() * 16);
+            return (char === 'x' ? value : (value & 3) | 8).toString(16);
+          });
+          window.localStorage.setItem('ALZINO_SPIN_DEVICE_ID', deviceId);
+        }
+      } catch {}
+      voucherRequest = supabase.functions.invoke('issue-spin-voucher', { body: { deviceId, prizeId: winner.id } });
+    }
     setSpinning(true);
     setRotation(nextRotation);
-    spinTimer.current = window.setTimeout(() => {
+    spinTimer.current = window.setTimeout(async () => {
       if (winner.kind === 'retry') {
         setTryAgainMessage(true);
         setRetryAvailable(true);
@@ -157,20 +166,16 @@ export default function StorefrontSpinWheel({ products = [], voucher, onVoucherC
         return;
       }
       setTryAgainMessage(false);
-      const issuedAt = Date.now();
-      const nextVoucher = {
-        code: voucherCode(),
-        prizeId: winner.id,
-        label: getPrizeLabel(winner),
-        detail: winner.detail,
-        kind: winner.kind,
-        value: winner.value,
-        minSpend: winner.minSpend,
-        scope: winner.scope,
-        maxDiscount: winner.maxDiscount,
-        issuedAt,
-        expiresAt: issuedAt + VOUCHER_VALID_MS,
-      };
+      const { data: issued, error: issueError } = await voucherRequest;
+      if (issueError || !issued?.voucher) {
+        setTryAgainMessage(true);
+        setRetryAvailable(true);
+        try { window.localStorage.setItem(RETRY_KEY, 'true'); } catch {}
+        setSpinning(false);
+        return;
+      }
+      const nextVoucher = issued.voucher;
+      const issuedAt = Number(nextVoucher.issuedAt) || Date.now();
       setWonVoucher(nextVoucher);
       onVoucherChange(nextVoucher);
       try {
