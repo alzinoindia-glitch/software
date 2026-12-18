@@ -1,4 +1,4 @@
-import { isImeiTrackedCategory } from './customTaxonomy';
+import { isImeiTrackedCategory } from './customTaxonomy.js';
 
 // ALZINO Automated WhatsApp Customer Hub
 // Automatically generates and opens official branded WhatsApp receipts, repair updates, and Khata payment links
@@ -16,6 +16,8 @@ export function generateWhatsAppInvoiceText(invoice, shopConfig = {}) {
   const title = isNonGst ? 'ESTIMATE / CASH MEMO' : 'GST TAX INVOICE';
 
   const itemsList = (invoice.items || []).map((item, idx) => {
+    // `imeis` is also the legacy storage field for appliance serial numbers.
+    // Only cellular devices should be labelled IMEI on customer receipts.
     const identifiers = [item.imeis, item.serialNumbers, item.serialNumber]
       .flatMap(value => Array.isArray(value) ? value : [value])
       .map(value => String(value || '').trim())

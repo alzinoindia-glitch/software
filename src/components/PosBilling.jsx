@@ -52,6 +52,7 @@ import { BASE_CATEGORIES, isImeiTrackedCategory, isUsedMobileProduct, normalizeP
 import { getSupplierUnitCostBreakdown } from '../utils/supplierAccounting';
 import { getInvoiceSettlement } from '../utils/invoicePayments';
 import { getGrossSaleProfit, getInvoiceProfitSummary } from '../utils/profitAccounting';
+import { getSupabaseClient } from '../utils/supabaseClient';
 
 const getPosGstRate = item => {
   const rate = Number(item?.gstRate);
@@ -141,6 +142,9 @@ export default function PosBilling({
   const [paymentMode, setPaymentMode] = useState('UPI'); // Cash | UPI | Card | Khata | Split | EMI
   const [paidAmount, setPaidAmount] = useState(0);
   const [discount, setDiscount] = useState(0);
+  const [spinCouponCode, setSpinCouponCode] = useState('');
+  const [spinCoupon, setSpinCoupon] = useState(null);
+  const [spinCouponStatus, setSpinCouponStatus] = useState('');
   const [isInterstate, setIsInterstate] = useState(false);
   
   // Checkout modal / complete state
@@ -884,8 +888,45 @@ export default function PosBilling({
     setShowPaymentVerifyModal(true);
   };
 
+  const applySpinCoupon = async () => {
+    const code = spinCouponCode.trim().toUpperCase();
+    if (!code) { setSpinCouponStatus('Enter a voucher code.'); return; }
+    const billingPhone = customerPhone.replace(/\D/g, '').slice(-10);
+    if (billingPhone.length !== 10) { setSpinCouponStatus('Enter the customer mobile number first.'); return; }
+    const supabase = getSupabaseClient();
+    if (!supabase) { setSpinCouponStatus('Connect the staff account to validate this code.'); return; }
+    setSpinCouponStatus('Checking code…');
+    const { data, error } = await supabase.from('spin_vouchers')
+      .select('code,prize_id,label,detail,kind,value,min_spend,scope,max_discount,expires_at,redeemed_at')
+      .eq('code', code).maybeSingle();
+    if (error || !data) { setSpinCouponStatus('Code not found. Ask the customer to check it.'); return; }
+    const { data: claim, error: claimError } = await supabase.from('spin_customer_claims')
+      .select('customer_name,normalized_phone').eq('voucher_code', code).maybeSingle();
+    if (claimError || !claim) { setSpinCouponStatus('This code has not been unlocked by a customer.'); return; }
+    if (claim.normalized_phone !== billingPhone) { setSpinCouponStatus('This code belongs to a different mobile number.'); return; }
+    if (data.redeemed_at) { setSpinCouponStatus('This code has already been used.'); return; }
+    if (Date.parse(data.expires_at) <= Date.now()) { setSpinCouponStatus('This code has expired.'); return; }
+    const eligible = cart.filter(item => {
+      const category = normalizeProductCategory(item.category).toLowerCase();
+      if (data.scope === 'all') return true;
+      if (data.scope === 'accessories') return /accessor/.test(category);
+      if (data.scope === 'appliances') return /appliance/.test(category);
+      if (data.scope === 'mobiles') return /mobile|phone|tablet/.test(category);
+      return false;
+    });
+    if (eligible.length !== cart.length) { setSpinCouponStatus('This code applies only when the bill contains eligible items.'); return; }
+    const eligibleSubtotal = eligible.reduce((sum, item) => sum + Number(item.rate || 0) * Number(item.qty || 0), 0);
+    if (eligibleSubtotal < Number(data.min_spend || 0)) { setSpinCouponStatus(`This offer needs at least ₹${Number(data.min_spend).toLocaleString('en-IN')} in eligible items.`); return; }
+    const calculated = data.kind === 'percent' ? Math.round(eligibleSubtotal * Number(data.value || 0) / 100) : Number(data.value || 0);
+    const couponDiscount = Math.min(eligibleSubtotal, Number(data.max_discount || calculated), calculated);
+    if (!couponDiscount) { setSpinCouponStatus('This code does not apply to the current bill.'); return; }
+    setSpinCoupon(data);
+    setDiscount(couponDiscount);
+    setSpinCouponStatus(`${data.label} applied · ₹${couponDiscount.toLocaleString('en-IN')} off`);
+  };
+
   // Step 2: Finalize Sale ONLY AFTER Payment is Confirmed
-  const handleConfirmAndGenerateInvoice = () => {
+  const handleConfirmAndGenerateInvoice = async () => {
     if (finalizingSaleRef.current) return;
     const cashReceived = paymentMode === 'Cash' ? (Number(cashReceivedAmount) || 0) : 0;
     if (paymentMode === 'UPI' && (!upiTxnRef.trim() || !upiVerified)) {
@@ -952,6 +993,19 @@ export default function PosBilling({
     if (unavailableTrackedItem) {
       alert(`Sale not completed: one of the selected IMEIs or serial numbers for ${unavailableTrackedItem.name} is no longer available. Remove it from the bill and scan/select an available unit again.`);
       return;
+    }
+    if (spinCoupon) {
+      const supabase = getSupabaseClient();
+      if (!supabase) { alert('Could not validate the voucher. Connect the staff account before completing this sale.'); return; }
+      const invoiceRef = getNextInvoiceNumber(invoices, hasGstItems ? 'ALZ-INV' : 'ALZ-EST', 82);
+      const { data: redemption, error: redeemError } = await supabase.rpc('redeem_spin_voucher', { p_code: spinCoupon.code, p_invoice_no: invoiceRef, p_customer_phone: customerPhone });
+      if (redeemError || !redemption?.valid) {
+        setSpinCoupon(null);
+        setDiscount(0);
+        setSpinCouponStatus(redemption?.reason || 'Voucher was already used or expired.');
+        alert(redemption?.reason || 'This voucher could not be redeemed. Review the bill and try again.');
+        return;
+      }
     }
     finalizingSaleRef.current = true;
     const today = getLocalDateString();
@@ -1081,6 +1135,8 @@ export default function PosBilling({
       sgstTotal,
       igstTotal,
       discount: appliedDiscount,
+      spinVoucherCode: spinCoupon?.code || '',
+      spinVoucherLabel: spinCoupon?.label || '',
       discountIncludedInTaxBreakdown: true,
       grandTotal,
       paidAmount: actualPaid,
@@ -1896,7 +1952,7 @@ export default function PosBilling({
                       <div style={{ marginBottom: '0.3rem', padding: '0.2rem 0.35rem', background: 'rgba(169, 188, 92, 0.08)', borderRadius: '4px' }}>
                         {item.selectedImeis.map((selectedImei, idx) => (
                           <div key={idx} style={{ display: 'flex', alignItems: 'center', gap: '0.3rem' }}>
-                            <span style={{ fontSize: '0.66rem', fontFamily: 'var(--font-mono)', color: 'var(--accent-primary)' }}>{item.identifierLabel || 'IMEI'}:</span>
+                            <span style={{ fontSize: '0.66rem', fontFamily: 'var(--font-mono)', color: 'var(--accent-primary)' }}>{item.identifierLabel || (isMobileStockCategory(item.category) ? 'IMEI' : 'Serial No.') }:</span>
                             {item.allImeis.length > 0 ? (
                               <select
                                 value={selectedImei}
@@ -1904,7 +1960,7 @@ export default function PosBilling({
                                 className="input-field"
                                 style={{ padding: '0.1rem 0.3rem', fontSize: '0.72rem', fontFamily: 'var(--font-mono)', height: '24px' }}
                               >
-                                <option value="">-- Choose {item.identifierLabel || 'IMEI'} --</option>
+                                <option value="">-- Choose {item.identifierLabel || (isMobileStockCategory(item.category) ? 'IMEI' : 'Serial No.')} --</option>
                                 {item.allImeis.map(im => (
                                   <option key={im} value={im}>{im}</option>
                                 ))}
@@ -1912,7 +1968,7 @@ export default function PosBilling({
                             ) : null}
                             <input
                               type="text"
-                              placeholder={`Or type ${item.identifierLabel || 'IMEI'}...`}
+                              placeholder={`Or type ${item.identifierLabel || (isMobileStockCategory(item.category) ? 'IMEI' : 'Serial No.')}...`}
                               value={selectedImei}
                               onChange={(e) => updateItemImei(item.id, idx, e.target.value)}
                               className="input-field"
@@ -2053,6 +2109,12 @@ export default function PosBilling({
                   style={{ width: '65px', padding: '0.15rem 0.3rem', fontSize: '0.78rem', textAlign: 'right', height: '24px' }}
                 />
               </div>
+              <div style={{ display: 'flex', gap: '0.35rem', alignItems: 'center', marginTop: '0.2rem' }}>
+                <input type="text" value={spinCouponCode} onChange={event => setSpinCouponCode(event.target.value.toUpperCase())} className="input-field" placeholder="Spin voucher code" aria-label="Spin voucher code" style={{ flex: 1, minWidth: 0, padding: '0.3rem 0.4rem', fontSize: '0.78rem', height: '30px' }} />
+                <button type="button" onClick={applySpinCoupon} className="btn-outline" style={{ whiteSpace: 'nowrap', padding: '0.3rem 0.55rem', fontSize: '0.72rem' }}>Apply code</button>
+                {spinCoupon && <button type="button" onClick={() => { setSpinCoupon(null); setDiscount(0); setSpinCouponStatus('Code removed.'); }} className="btn-outline" aria-label="Remove voucher">Remove</button>}
+              </div>
+              {spinCouponStatus && <div role="status" style={{ color: spinCoupon ? 'var(--status-green)' : 'var(--text-secondary)', fontSize: '0.7rem' }}>{spinCouponStatus}</div>}
 
               {/* GRAND TOTAL SPOTLIGHT */}
               <div style={{ 

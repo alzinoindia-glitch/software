@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Gift, RotateCw, X, Copy, Check, Sparkles } from 'lucide-react';
+import { Gift, RotateCw, X, Copy, Check } from 'lucide-react';
 import { getProductSellingPrice, isProductEligibleForStorefront } from '../utils/storefrontProductRules';
 import { normalizeProductCategory } from '../utils/customTaxonomy';
+import { getSupabaseClient } from '../utils/supabaseClient';
 
 const FLYER_SEEN_KEY = 'ALZINO_SPIN_FLYER_SEEN_AT';
 const VOUCHER_KEY = 'ALZINO_SPIN_VOUCHER';
@@ -10,7 +11,7 @@ const VOUCHER_VALID_MS = 7 * 24 * 60 * 60 * 1000;
 export const readSavedSpinVoucher = () => {
   try {
     const value = JSON.parse(window.localStorage.getItem(VOUCHER_KEY) || 'null');
-    return value && Number(value.expiresAt) > Date.now() ? value : null;
+    return value?.claimed && Number(value.expiresAt) > Date.now() ? value : null;
   } catch {
     return null;
   }
@@ -19,13 +20,6 @@ export const readSavedSpinVoucher = () => {
 const getPrizeLabel = prize => prize.kind === 'percent'
   ? `${prize.value}% OFF`
   : `₹${prize.value} OFF`;
-
-const voucherCode = () => {
-  const bytes = new Uint8Array(4);
-  if (window.crypto?.getRandomValues) window.crypto.getRandomValues(bytes);
-  else bytes.set(Array.from({ length: 4 }, () => Math.floor(Math.random() * 256)));
-  return `ALZ-${Array.from(bytes, byte => byte.toString(36).padStart(2, '0')).join('').toUpperCase()}`;
-};
 
 const getStockedProductGroups = products => {
   const groups = new Set();
@@ -62,7 +56,13 @@ export default function StorefrontSpinWheel({ products = [], voucher, onVoucherC
   const [rotation, setRotation] = useState(0);
   const [spinning, setSpinning] = useState(false);
   const [wonVoucher, setWonVoucher] = useState(voucher || readSavedSpinVoucher);
+  const [voucherClaimed, setVoucherClaimed] = useState(() => Boolean(voucher?.claimed || readSavedSpinVoucher()?.claimed));
+  const [claimName, setClaimName] = useState('');
+  const [claimPhone, setClaimPhone] = useState('');
+  const [claimError, setClaimError] = useState('');
+  const [claiming, setClaiming] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [spinError, setSpinError] = useState('');
   const spinTimer = useRef(null);
   const stockedGroups = useMemo(() => getStockedProductGroups(products), [products]);
   const prizes = useMemo(() => {
@@ -70,6 +70,7 @@ export default function StorefrontSpinWheel({ products = [], voucher, onVoucherC
       { id: 'bill-50', kind: 'flat', value: 50, minSpend: 999, scope: 'all', maxDiscount: 50, weight: 28, title: '₹50 off', detail: 'on bills above ₹999' },
       { id: 'bill-100', kind: 'flat', value: 100, minSpend: 2499, scope: 'all', maxDiscount: 100, weight: 20, title: '₹100 off', detail: 'on bills above ₹2,499' },
       { id: 'bill-150', kind: 'flat', value: 150, minSpend: 3999, scope: 'all', maxDiscount: 150, weight: 12, title: '₹150 off', detail: 'on bills above ₹3,999' },
+      { id: 'bill-500', kind: 'flat', value: 500, minSpend: 9999, scope: 'all', maxDiscount: 500, weight: 3, title: '₹500 off', detail: 'on bills above ₹9,999' },
     ];
     if (stockedGroups.has('accessories')) available.push({ id: 'accessories-5', kind: 'percent', value: 5, minSpend: 499, scope: 'accessories', maxDiscount: 250, weight: 20, title: '5% off', detail: 'in stock accessories, up to ₹250' });
     if (stockedGroups.has('appliances')) available.push({ id: 'appliances-3', kind: 'percent', value: 3, minSpend: 2999, scope: 'appliances', maxDiscount: 500, weight: 12, title: '3% off', detail: 'in stock appliances, up to ₹500' });
@@ -123,42 +124,87 @@ export default function StorefrontSpinWheel({ products = [], voucher, onVoucherC
     return () => window.removeEventListener('keydown', handleEscape);
   }, [open, spinning]);
 
-  const spin = () => {
+  const spin = async () => {
     if (spinning || (activeVoucher && !voucherExpired)) return;
-    const poolSize = prizes.reduce((sum, prize) => sum + prize.weight, 0);
-    let pick = Math.random() * poolSize;
-    const prizeIndex = prizes.findIndex(prize => (pick -= prize.weight) < 0);
-    const winner = prizes[Math.max(0, prizeIndex)];
-    const segment = 360 / prizes.length;
-    const currentAngle = ((rotation % 360) + 360) % 360;
-    const targetAngle = (360 - ((Math.max(0, prizeIndex) + 0.5) * segment)) % 360;
-    const change = (targetAngle - currentAngle + 360) % 360;
-    const nextRotation = rotation + 6 * 360 + change;
+    setSpinError('');
+    const supabase = getSupabaseClient();
+    if (!supabase) { setSpinError('Rewards are temporarily unavailable. Please try again later.'); return; }
+    let deviceId = '';
+    try {
+      deviceId = window.localStorage.getItem('ALZINO_SPIN_DEVICE_ID') || '';
+      if (!deviceId) {
+        deviceId = window.crypto?.randomUUID?.() || 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, char => {
+          const value = Math.floor(Math.random() * 16);
+          return (char === 'x' ? value : (value & 3) | 8).toString(16);
+        });
+        window.localStorage.setItem('ALZINO_SPIN_DEVICE_ID', deviceId);
+      }
+    } catch {}
     setSpinning(true);
-    setRotation(nextRotation);
-    spinTimer.current = window.setTimeout(() => {
-      const issuedAt = Date.now();
-      const nextVoucher = {
-        code: voucherCode(),
-        prizeId: winner.id,
-        label: getPrizeLabel(winner),
-        detail: winner.detail,
-        kind: winner.kind,
-        value: winner.value,
-        minSpend: winner.minSpend,
-        scope: winner.scope,
-        maxDiscount: winner.maxDiscount,
-        issuedAt,
-        expiresAt: issuedAt + VOUCHER_VALID_MS,
-      };
-      setWonVoucher(nextVoucher);
-      onVoucherChange(nextVoucher);
-      try {
-        window.localStorage.setItem(VOUCHER_KEY, JSON.stringify(nextVoucher));
-        window.localStorage.setItem(FLYER_SEEN_KEY, String(issuedAt));
-      } catch {}
+    try {
+      const { data: issued, error: issueError } = await supabase.functions.invoke('issue-spin-voucher', {
+        body: { deviceId, availablePrizeIds: prizes.map(prize => prize.id) }
+      });
+      if (issueError || !issued?.voucher) {
+        throw new Error('Rewards are temporarily unavailable. Please try again later.');
+      }
+      const nextVoucher = issued.voucher;
+      const prizeIndex = prizes.findIndex(prize => prize.id === nextVoucher.prizeId);
+      if (prizeIndex < 0) throw new Error('This reward is unavailable. Please try again later.');
+      const segment = 360 / prizes.length;
+      const currentAngle = ((rotation % 360) + 360) % 360;
+      const targetAngle = (360 - ((prizeIndex + 0.5) * segment)) % 360;
+      const change = (targetAngle - currentAngle + 360) % 360;
+      const nextRotation = rotation + 6 * 360 + change;
+      const issuedAt = Number(nextVoucher.issuedAt) || Date.now();
+      setRotation(nextRotation);
+      spinTimer.current = window.setTimeout(() => {
+        setWonVoucher(nextVoucher);
+        setVoucherClaimed(false);
+        setClaimError('');
+        try {
+          window.localStorage.setItem(VOUCHER_KEY, JSON.stringify({ ...nextVoucher, claimed: false }));
+          window.localStorage.setItem(FLYER_SEEN_KEY, String(issuedAt));
+        } catch {}
+        setSpinning(false);
+      }, 5200);
+    } catch (error) {
+      setSpinError(error?.message || 'Rewards are temporarily unavailable. Please try again later.');
       setSpinning(false);
-    }, 5200);
+    }
+  };
+
+  const claimVoucher = async event => {
+    event.preventDefault();
+    const name = claimName.trim();
+    const phone = claimPhone.replace(/\D/g, '').slice(-10);
+    if (name.length < 2 || phone.length !== 10) {
+      setClaimError('Enter your name and a valid 10-digit mobile number.');
+      return;
+    }
+    const supabase = getSupabaseClient();
+    if (!supabase || !activeVoucher?.code) {
+      setClaimError('Rewards are temporarily unavailable. Please try again later.');
+      return;
+    }
+    setClaiming(true);
+    setClaimError('');
+    try {
+      const deviceId = window.localStorage.getItem('ALZINO_SPIN_DEVICE_ID') || '';
+      const { data, error } = await supabase.functions.invoke('issue-spin-voucher', {
+        body: { action: 'claim', deviceId, code: activeVoucher.code, name, phone }
+      });
+      if (error || !data?.claimed) throw new Error(data?.error || error?.message || 'This mobile number could not claim the voucher.');
+      const claimedVoucher = { ...activeVoucher, claimed: true };
+      setWonVoucher(claimedVoucher);
+      setVoucherClaimed(true);
+      onVoucherChange(claimedVoucher);
+      try { window.localStorage.setItem(VOUCHER_KEY, JSON.stringify(claimedVoucher)); } catch {}
+    } catch (error) {
+      setClaimError(error?.message || 'This mobile number has already claimed a reward.');
+    } finally {
+      setClaiming(false);
+    }
   };
 
   const copyCode = async () => {
@@ -189,7 +235,7 @@ export default function StorefrontSpinWheel({ products = [], voucher, onVoucherC
         <div role="presentation" onMouseDown={event => { if (event.target === event.currentTarget && !spinning) setOpen(false); }} style={{ position: 'fixed', inset: 0, zIndex: 10050, display: 'grid', placeItems: 'center', padding: 14, background: 'rgba(13,28,23,.66)', backdropFilter: 'blur(5px)' }}>
           <section className="alzino-spin-dialog" role="dialog" aria-modal="true" aria-labelledby="alzino-spin-title" style={{ position: 'relative', width: 'min(460px, calc(100vw - 28px))', maxHeight: 'calc(100dvh - 34px)', overflowY: 'auto', borderRadius: 24, padding: '24px 22px 22px', background: 'linear-gradient(160deg,#fffdf4,#f6f2e5)', color: '#18352c', boxShadow: '0 24px 80px rgba(0,0,0,.34)', textAlign: 'center' }}>
             <button type="button" onClick={() => !spinning && setOpen(false)} aria-label="Close Spin and Win" style={{ position: 'absolute', top: 13, right: 13, width: 36, height: 36, display: 'grid', placeItems: 'center', background: '#fff', border: '1px solid #ded8c8', borderRadius: 11, cursor: spinning ? 'not-allowed' : 'pointer' }}><X size={19} /></button>
-            <div style={{ display: 'inline-flex', gap: 7, alignItems: 'center', borderRadius: 999, background: '#e2f3ea', color: '#0c5b43', padding: '6px 11px', fontSize: 12, fontWeight: 900, letterSpacing: '.04em' }}><Sparkles size={15} /> ALZINO CUSTOMER REWARDS</div>
+            <div style={{ display: 'inline-flex', alignItems: 'center', borderRadius: 999, background: '#e2f3ea', color: '#0c5b43', padding: '6px 11px', fontSize: 12, fontWeight: 900, letterSpacing: '.04em' }}>ALZINO CUSTOMER REWARDS</div>
             <h2 id="alzino-spin-title" style={{ margin: '13px 38px 5px', fontSize: 27, lineHeight: 1.1, fontWeight: 950 }}>Spin & Win</h2>
             <p style={{ margin: '0 0 17px', color: '#66736c', fontSize: 14 }}>Win a voucher for products currently in stock.</p>
             <div style={{ position: 'relative', width: 284, height: 284, maxWidth: '80vw', maxHeight: '80vw', margin: '0 auto 18px' }}>
@@ -199,7 +245,7 @@ export default function StorefrontSpinWheel({ products = [], voucher, onVoucherC
               </div>
               <div style={{ position: 'absolute', inset: 'calc(50% - 31px)', zIndex: 1, border: '5px solid #fff', borderRadius: '50%', display: 'grid', placeItems: 'center', background: '#f6c744', color: '#143c30', fontWeight: 1000, fontSize: 11, boxShadow: '0 2px 10px rgba(0,0,0,.2)' }}>ALZINO</div>
             </div>
-            {activeVoucher && !voucherExpired ? (
+            {activeVoucher && !voucherExpired && voucherClaimed ? (
               <div style={{ padding: 15, borderRadius: 16, border: '1px solid #b8ddc8', background: '#effaf3', textAlign: 'left' }}>
                 <div style={{ fontWeight: 900, fontSize: 18, color: '#0c5b43' }}>You won {activeVoucher.label}</div>
                 <div style={{ marginTop: 4, color: '#4f635a', fontSize: 13 }}>{activeVoucher.detail}</div>
@@ -209,12 +255,24 @@ export default function StorefrontSpinWheel({ products = [], voucher, onVoucherC
                 </div>
                 <div style={{ marginTop: 9, fontSize: 12, color: '#63746c' }}>Show this code at the Bodhan counter by {new Date(activeVoucher.expiresAt).toLocaleDateString('en-IN')}.</div>
               </div>
+            ) : activeVoucher && !voucherExpired ? (
+              <form onSubmit={claimVoucher} style={{ padding: 15, borderRadius: 16, border: '1px solid #b8ddc8', background: '#effaf3', textAlign: 'left' }}>
+                <div style={{ fontWeight: 900, fontSize: 17, color: '#0c5b43' }}>Your reward is ready</div>
+                <div style={{ marginTop: 4, marginBottom: 11, color: '#4f635a', fontSize: 13 }}>Enter your name and mobile number to unlock the code. One reward per mobile number.</div>
+                <input aria-label="Your name" autoComplete="name" value={claimName} onChange={event => setClaimName(event.target.value)} placeholder="Your name" maxLength={80} required style={{ width: '100%', boxSizing: 'border-box', padding: '11px 12px', border: '1px solid #cbd9ce', borderRadius: 10, marginBottom: 8, font: 'inherit' }} />
+                <input aria-label="Mobile number" autoComplete="tel-national" inputMode="numeric" type="tel" value={claimPhone} onChange={event => setClaimPhone(event.target.value.replace(/[^\d+\s-]/g, '').slice(0, 16))} placeholder="10-digit mobile number" maxLength={16} required style={{ width: '100%', boxSizing: 'border-box', padding: '11px 12px', border: '1px solid #cbd9ce', borderRadius: 10, marginBottom: 10, font: 'inherit' }} />
+                {claimError && <div role="alert" style={{ marginBottom: 8, color: '#b42318', fontSize: 12 }}>{claimError}</div>}
+                <button type="submit" disabled={claiming} style={{ width: '100%', minHeight: 44, border: 0, borderRadius: 10, background: '#0c5b43', color: '#fff', fontWeight: 850, cursor: claiming ? 'wait' : 'pointer' }}>{claiming ? 'Saving…' : 'Unlock my code'}</button>
+              </form>
             ) : (
+              <>
+              {spinError && <div role="alert" style={{ marginBottom: 10, padding: 10, borderRadius: 12, background: '#fff0ee', color: '#9b2c20', fontWeight: 750, fontSize: 13 }}>{spinError}</div>}
               <button type="button" onClick={spin} disabled={spinning} style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 9, width: '100%', minHeight: 50, border: 0, borderRadius: 14, background: spinning ? '#92aa9f' : '#0c5b43', color: '#fff', fontSize: 16, fontWeight: 950, cursor: spinning ? 'wait' : 'pointer', boxShadow: '0 6px 16px rgba(12,91,67,.22)' }}>
                 <RotateCw size={19} style={{ animation: spinning ? 'alzino-wheel-spin-icon 1s linear infinite' : 'none' }} /> {spinning ? 'Spinning…' : 'SPIN NOW'}
               </button>
+              </>
             )}
-            <p style={{ margin: '11px 5px 0', color: '#7b827d', fontSize: 11, lineHeight: 1.45 }}>Voucher valid for 7 days. One active spin voucher per device. Show the code when purchasing in store.</p>
+            <p style={{ margin: '11px 5px 0', color: '#7b827d', fontSize: 11, lineHeight: 1.45 }}>Voucher valid for 7 days. Enter the code at the Bodhan counter when billing.</p>
           </section>
         </div>
       )}
