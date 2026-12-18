@@ -75,7 +75,12 @@ export function findSupplierIntakeMatch(inventory, candidate, supplierId) {
   const sourceName = candidate?.name || candidate?.productName;
   if (!sourceName || !Number.isFinite(Number(candidate?.unitCost)) || Number(candidate.unitCost) <= 0) return null;
 
-  const identityMatches = (inventory || []).filter(product => hasSameProductIdentity(product, { ...candidate, name: sourceName }, supplierId));
+  const identityMatches = (inventory || []).filter(product => {
+    const hasStoredTaxClass = product?.gstRate != null || product?.isGst != null;
+    const storedRate = Number(product?.gstRate ?? (product?.isGst ? 18 : 0)) || 0;
+    if (candidate?.gstRate != null && hasStoredTaxClass && !sameTaxRate(candidate.gstRate, storedRate)) return false;
+    return hasSameProductIdentity(product, { ...candidate, name: sourceName }, supplierId);
+  });
   if (!identityMatches.length) return null;
   if (identityMatches.length === 1) return identityMatches[0];
 

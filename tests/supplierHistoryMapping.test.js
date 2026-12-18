@@ -155,7 +155,7 @@ test('historical mapping rejects invalid suppliers, bills, or inventory products
   assert.throws(() => mapHistoricalSupplierBillLines({ suppliers, supplierId: 'S1', billId: 'B1', productByLineId: { L1: 'missing' } }), /no longer exists/);
 });
 
-test('recovery creates one unpublished product, links exact later sales, and keeps remaining stock accurate', () => {
+test('recovery creates one unpublished product, restores its sold price, and keeps remaining stock accurate', () => {
   const suppliers = [{ id: 'S1', name: 'Vijay Enterprises', purchaseBills: [{
     id: 'B37', invoiceNumber: '37', date: '2026-12-10', lines: [{
       lineId: 'L1', productName: 'Btterfly Rhino 500W', quantity: 4,
@@ -170,7 +170,8 @@ test('recovery creates one unpublished product, links exact later sales, and kee
   assert.equal(result.createdCount, 1);
   assert.equal(result.linkedSalesCount, 2);
   assert.equal(result.inventory[0].stock, 2);
-  assert.equal(result.inventory[0].sellPrice, 0);
+  assert.equal(result.inventory[0].sellPrice, 2400);
+  assert.equal(result.inventory[0].sellingPriceRecoveredFromInvoice, 'ALZ-2');
   assert.equal(result.inventory[0].isPublished, false);
   assert.equal(result.inventory[0].supplierPurchases[0].quantity, 4);
   assert.deepEqual(result.inventory[0].units.map(unit => unit.status), ['Sold', 'Sold', 'In Stock', 'In Stock']);
@@ -230,6 +231,24 @@ test('recovery restores a missing price on an existing stock item from a unique 
   assert.equal(result.inventory[0].stock, 2);
   assert.equal(result.inventory[0].buyCostEntered, 2150);
   assert.equal(result.restoredSellingPriceCount, 1);
+});
+
+test('recovery restores a missing selling price from the latest recorded sale for the same product', () => {
+  const suppliers = [{ id: 'S1', name: 'Vijay Enterprises', purchaseBills: [{
+    id: 'B37', date: '2026-12-10', lines: [{ lineId: 'L1', productId: 'CURRENT', productName: 'Butterfly Rhino 500W', quantity: 4, unitCostEntered: 2150 }]
+  }] }];
+  const inventory = [{ id: 'CURRENT', name: 'Butterfly Rhino 500W', stock: 2, sellPrice: 0 }];
+  const invoices = [
+    { invoiceNo: 'ALZ-1', date: '2026-12-12', priceIncludesGst: true, items: [{ id: 'CURRENT', name: 'Butterfly Rhino 500W', qty: 1, rate: 7400 }] },
+    { invoiceNo: 'ALZ-2', date: '2026-12-13', priceIncludesGst: true, items: [{ id: 'CURRENT', name: 'Butterfly Rhino 500W', qty: 1, rate: 7490 }] }
+  ];
+
+  const result = recoverUnlinkedHistoricalSupplierLines({ inventory, suppliers, invoices });
+  assert.equal(result.inventory[0].sellPrice, 7490);
+  assert.equal(result.inventory[0].sellPriceIncludesGst, true);
+  assert.equal(result.inventory[0].sellingPriceRecoveredFromInvoice, 'ALZ-2');
+  assert.equal(result.restoredSellingPriceCount, 1);
+  assert.equal(result.inventory[0].stock, 2);
 });
 
 test('recovery reconciles sales against an existing manually added inventory product', () => {

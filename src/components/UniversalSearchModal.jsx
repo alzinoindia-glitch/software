@@ -1,4 +1,5 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
+import { isImeiTrackedCategory } from '../utils/customTaxonomy';
 import { 
   Search, 
   X, 
@@ -10,6 +11,18 @@ import {
   ArrowRight,
   Barcode
 } from 'lucide-react';
+
+const normalizeSearchText = value => String(value ?? '').toLowerCase().trim();
+const getInventoryIdentifiers = item => [...new Set([
+  ...(Array.isArray(item?.imeis) ? item.imeis : []),
+  ...(Array.isArray(item?.serialNumbers) ? item.serialNumbers : [])
+].map(value => String(value || '').trim()).filter(Boolean))];
+const flattenSearchValues = values => values.flatMap(value => {
+  if (value == null || value === '') return [];
+  if (Array.isArray(value)) return flattenSearchValues(value);
+  if (typeof value === 'object') return Object.values(value).flatMap(flattenSearchValues);
+  return [String(value)];
+});
 
 export default function UniversalSearchModal({ 
   isOpen, 
@@ -32,35 +45,32 @@ export default function UniversalSearchModal({
     }
   }, [isOpen]);
 
+  // Inventory can contain many IMEIs and unit records. Build each product's
+  // searchable text once per stock update rather than on every typed key.
+  const inventorySearchIndex = useMemo(() => isOpen ? inventory.map(item => {
+    const unitValues = (item.units || []).flatMap(unit => [
+      unit?.barcode, unit?.imei1, unit?.imei2, unit?.color
+    ]);
+    const searchableText = normalizeSearchText(flattenSearchValues([
+      item.name, item.brand, item.category, item.model, item.color, item.ram,
+      item.storage, item.description, item.barcode, item.rack, item.bin,
+      item.imeis, unitValues, item.barcodes
+    ]).join(' '));
+    return { item, searchableText };
+  }) : [], [inventory, isOpen]);
+
+  const normalizedQuery = normalizeSearchText(query);
+  const queryWords = normalizedQuery ? normalizedQuery.split(/\s+/).filter(Boolean) : [];
+  const matchedInventory = useMemo(() => queryWords.length
+    ? inventorySearchIndex.filter(({ searchableText }) => queryWords.every(word => searchableText.includes(word)))
+      .slice(0, 6).map(({ item }) => item)
+    : [], [inventorySearchIndex, normalizedQuery]);
+
   if (!isOpen) return null;
 
-  const q = query.trim().toLowerCase();
-
-  const words = q ? q.split(/\s+/).filter(Boolean) : [];
+  const q = normalizedQuery;
 
   // Search Results grouping
-  const matchedInventory = q ? inventory.filter(i => {
-    const unitCodes = (i.units || []).flatMap(u => [u.barcode, u.imei1, u.imei2, u.color]).filter(Boolean);
-    const allBarcodes = (i.barcodes || []).filter(Boolean);
-    const haystack = [
-      i.name || '',
-      i.brand || '',
-      i.category || '',
-      i.model || '',
-      i.color || '',
-      i.ram || '',
-      i.storage || '',
-      i.description || '',
-      i.barcode || '',
-      i.rack || '',
-      i.bin || '',
-      ...(i.imeis || []),
-      ...unitCodes,
-      ...allBarcodes
-    ].join(' ').toLowerCase();
-    return words.every(w => haystack.includes(w));
-  }).slice(0, 6) : [];
-
   const matchedRepairs = q ? repairJobs.filter(r => 
     r.jobId.toLowerCase().includes(q) ||
     r.customerName.toLowerCase().includes(q) ||
@@ -185,7 +195,7 @@ export default function UniversalSearchModal({
                               <span className="mono-tag" style={{ background: 'var(--illoca-blue-subtle)', color: 'var(--accent-primary)', fontWeight: 700 }}>
                                 📍 Rack: {item.rack || 'R-01'} | Bin: {item.bin || 'B-01'}
                               </span>
-                              <span>• {item.brand} • {(item.gstRate && item.gstRate > 0) || item.isGst ? 'GST' : 'Non-GST'} • {item.imeis?.length > 0 ? `IMEI: ${item.imeis[0]}` : `Barcode: ${item.barcode}`}</span>
+                              <span>• {item.brand} • {(item.gstRate && item.gstRate > 0) || item.isGst ? 'GST' : 'Non-GST'} • {getInventoryIdentifiers(item).length > 0 ? `${isImeiTrackedCategory(item.category) ? 'IMEI' : 'Serial No.'}: ${getInventoryIdentifiers(item)[0]}` : `Barcode: ${item.barcode}`}</span>
                             </div>
                           </div>
                         </div>

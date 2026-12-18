@@ -16,6 +16,9 @@ let dbPromise = null;
 let authorizedOrgCache = { orgId: null, expiresAt: 0, pending: null };
 let authCacheGeneration = 0;
 const signedImageUrls = new Map();
+// Track successful uploads for this tab so catalog refreshes do not repeatedly
+// upload the same photo after the initial legacy-image repair.
+const uploadedImageSignatures = new Map();
 const openDb = () => {
   if (dbPromise) return dbPromise;
   dbPromise = new Promise((resolve, reject) => {
@@ -36,6 +39,9 @@ const openDb = () => {
 
 const keyFor = (productId, side) => `${productId}:${side}`;
 const remotePath = (organizationId, productId, side) => `${organizationId}/${productId}/${side}.jpg`;
+const imageSignature = (dataUrl) => typeof dataUrl === 'string'
+  ? `${dataUrl.length}:${dataUrl.slice(0, 96)}:${dataUrl.slice(-96)}`
+  : '';
 
 /** Convert an expired signed URL only for the public storefront image bucket. */
 export const getPublicProductImageUrlFromSignedUrl = (value) => {
@@ -93,7 +99,9 @@ const uploadRemoteImage = async (organizationId, productId, side, dataUrl) => {
     { upsert: true, contentType: blob.type || 'image/jpeg', cacheControl: '3600' }
   );
   if (error) throw error;
-  signedImageUrls.delete(remotePath(organizationId, productId, side));
+  const path = remotePath(organizationId, productId, side);
+  signedImageUrls.delete(path);
+  uploadedImageSignatures.set(path, imageSignature(dataUrl));
 };
 
 const tx = async (mode, fn) => {
@@ -115,8 +123,10 @@ export const saveProductImage = async (productId, side, dataUrl) => {
     if (dataUrl) {
       await uploadRemoteImage(organizationId, productId, side, dataUrl);
     } else {
-      const { error } = await getSupabaseClient().storage.from('product-images').remove([remotePath(organizationId, productId, side)]);
+      const path = remotePath(organizationId, productId, side);
+      const { error } = await getSupabaseClient().storage.from('product-images').remove([path]);
       if (error) throw error;
+      uploadedImageSignatures.delete(path);
     }
   } catch (error) {
     // Keep the offline copy. A later manual cloud push can retry the upload.
@@ -219,32 +229,63 @@ export const getPublishedProductImageUrls = async (organizationId, products = []
   if (!client || !organizationId) return new Map();
   const imageUrls = new Map();
   const localImages = new Map();
+  const imageSources = new Map();
 
-  await Promise.all(products.flatMap(product => (
-    product?.id
-      ? IMAGE_SIDES.filter(side => product.images?.[side] !== false).map(async side => {
-          const image = await getLocalProductImage(product.id, side);
-          if (image) localImages.set(`${product.id}:${side}`, image);
-        })
-      : []
-  )));
-
-  products.forEach(product => {
-    if (!product?.id) return;
-    const shouldPublish = Number(product.stock) > 0 && product.isPublished !== false && product.status !== 'Archived';
-    if (!shouldPublish) return;
-    IMAGE_SIDES.forEach(side => {
-      if (product.images?.[side] === false) return;
+  const publishedProducts = products.filter(product => (
+    product?.id && Number(product.stock) > 0 && product.isPublished !== false && product.status !== 'Archived'
+  ));
+  await Promise.all(publishedProducts.flatMap(product => (
+    IMAGE_SIDES.filter(side => product.images?.[side] !== false).map(async side => {
+      const image = await getLocalProductImage(product.id, side);
+      if (image) localImages.set(`${product.id}:${side}`, image);
       const inlineImage = side === 'front'
         ? (product.frontImage || product.image)
         : product.backImage;
-      const hasLocalImage = localImages.has(`${product.id}:${side}`);
-      const hasImage = Boolean(product.images?.[side] || hasLocalImage || (typeof inlineImage === 'string' && inlineImage.startsWith('data:image/')));
-      if (!hasImage) return;
-      const { data } = client.storage.from('product-images').getPublicUrl(remotePath(organizationId, product.id, side));
+      if (image) imageSources.set(`${product.id}:${side}`, image);
+      else if (typeof inlineImage === 'string' && inlineImage.startsWith('data:image/')) {
+        imageSources.set(`${product.id}:${side}`, inlineImage);
+      }
+    })
+  )));
+
+  // Some older records kept photos only in this device's IndexedDB. Their
+  // public catalog URL was generated before the object existed in Storage, so
+  // other browsers showed a broken image. Upload each local photo once before
+  // publishing its public URL.
+  await Promise.all([...imageSources.entries()].map(async ([key, image]) => {
+    const separator = key.lastIndexOf(':');
+    const productId = key.slice(0, separator);
+    const side = key.slice(separator + 1);
+    const path = remotePath(organizationId, productId, side);
+    if (uploadedImageSignatures.get(path) === imageSignature(image)) return;
+    try {
+      // Upload even if an object already exists: it may be an older photo.
+      // Successful uploads are cached by signature for the rest of this tab.
+      await uploadRemoteImage(organizationId, productId, side, image);
+    } catch (error) {
+      console.warn('[ProductImages] Could not publish saved product photo:', error.message);
+    }
+  }));
+
+  await Promise.all(publishedProducts.flatMap(product => (
+    IMAGE_SIDES.filter(side => product.images?.[side] !== false).map(async side => {
+      const key = `${product.id}:${side}`;
+      const path = remotePath(organizationId, product.id, side);
+      const imageSource = imageSources.get(key);
+      let confirmedInStorage = Boolean(imageSource && uploadedImageSignatures.get(path) === imageSignature(imageSource));
+      if (!confirmedInStorage && !imageSource && product.images?.[side]) {
+        try {
+          const { data, error } = await client.storage.from('product-images').createSignedUrl(path, 3600);
+          confirmedInStorage = !error && Boolean(data?.signedUrl);
+        } catch {
+          confirmedInStorage = false;
+        }
+      }
+      if (!confirmedInStorage) return;
+      const { data } = client.storage.from('product-images').getPublicUrl(path);
       if (data?.publicUrl) imageUrls.set(String(product.id), imageUrls.get(String(product.id)) || data.publicUrl);
-    });
-  });
+    })
+  )));
   return imageUrls;
 };
 

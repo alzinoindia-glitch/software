@@ -33,12 +33,33 @@ if ('serviceWorker' in navigator) {
 }
 
 const root = createRoot(document.getElementById('root'))
+const isValidLocalJson = key => {
+  try {
+    const value = window.localStorage.getItem(key)
+    if (value == null) return false
+    JSON.parse(value)
+    return true
+  } catch {
+    return false
+  }
+}
+
 const mountApplication = async () => {
   let identity = null
   try { identity = getAuthenticatorIdentity() } catch (error) {
     console.warn('The saved store session could not be checked before local recovery.', error)
   }
-  if (identity?.organizationId) {
+  const localStateKeys = [
+    'ALZINO_ERP_SHOP_CONFIG', 'ALZINO_ERP_INVENTORY', 'ALZINO_ERP_USED_PURCHASES',
+    'ALZINO_ERP_REPAIR_JOBS', 'ALZINO_ERP_CUSTOMERS', 'ALZINO_ERP_SUPPLIERS',
+    'ALZINO_ERP_EXPENSES', 'ALZINO_ERP_INVOICES', 'ALZINO_ERP_WARRANTY_CLAIMS',
+    'ALZINO_CUSTOM_CATEGORIES', 'ALZINO_CUSTOM_BRANDS_BY_CAT',
+    'ALZINO_CUSTOM_SUBCATEGORIES_BY_CAT', 'ALZINO_CUSTOM_TECHNICIANS'
+  ]
+  // Recovery snapshots only fill missing or corrupt local values. When the
+  // local cache is already complete, skip opening IndexedDB before first paint.
+  const localStateIsComplete = localStateKeys.every(isValidLocalJson)
+  if (identity?.organizationId && !localStateIsComplete) {
     let timeoutId
     try {
       const snapshot = await Promise.race([
