@@ -433,6 +433,12 @@ export const pushCollectionToCloud = (key, data) => {
   if (conflictedDomains.has(key)) return;
   if (debounceTimers[key]) clearTimeout(debounceTimers[key]);
   const cloudData = compactCloudPayload(key, data);
+  // A brief empty inventory state can happen while the app is hydrating. Never
+  // queue it as a full replacement for the saved inventory domain.
+  if (key === 'INVENTORY' && (!Array.isArray(cloudData) || cloudData.length === 0)) {
+    console.warn('[CloudSync] Skipped an empty inventory write.');
+    return;
+  }
   const serialized = serializePayload(cloudData);
   const domain = KEY_TO_DOMAIN[key];
   const knownScope = [...versionByScope.keys()].find(scope => scope.endsWith(`:${domain}`));
@@ -467,6 +473,42 @@ export const pushCollectionToCloud = (key, data) => {
         return;
       }
       const scope = scopeKey(orgId, key);
+      let expectedVersion = currentPending.baseVersion ?? versionByScope.get(scope);
+      if (key === 'INVENTORY') {
+        let previousInventory = lastCloudPayloads.get(scope);
+        // Read the current cloud snapshot when this device has not hydrated
+        // inventory yet. This protects the first write from replacing a full
+        // stock list with a partially loaded one.
+        if (previousInventory === undefined || expectedVersion === undefined) {
+          const { data: current, error: readError } = await client
+            .from(STORE_STATE_TABLE)
+            .select('payload, version')
+            .eq('organization_id', orgId)
+            .eq('domain', KEY_TO_DOMAIN[key])
+            .maybeSingle();
+          if (readError) throw readError;
+          if (current) {
+            previousInventory = current.payload;
+            expectedVersion = Number(current.version || 1);
+            versionByScope.set(scope, expectedVersion);
+            lastCloudPayloads.set(scope, serializePayload(current.payload));
+          } else {
+            previousInventory = [];
+            expectedVersion = 0;
+            versionByScope.set(scope, 0);
+          }
+        } else {
+          try { previousInventory = JSON.parse(previousInventory); } catch { previousInventory = []; }
+        }
+        const previousCount = Array.isArray(previousInventory) ? previousInventory.filter(item => item?.id && item?.name).length : 0;
+        const nextCount = cloudData.filter(item => item?.id && item?.name).length;
+        if (previousCount >= 20 && nextCount < previousCount * 0.5) {
+          console.warn(`[CloudSync] Skipped an incomplete inventory write (${nextCount} of ${previousCount} saved products).`);
+          pendingCloudWrites.delete(key);
+          clearPendingMarker(key);
+          return;
+        }
+      }
       // Realtime pulls update React state too. Skip writing the same snapshot
       // back to Supabase so one update doesn't create an echo loop.
       if (lastCloudPayloads.get(scope) === serialized) {
@@ -476,7 +518,6 @@ export const pushCollectionToCloud = (key, data) => {
         return;
       }
       const identity = getAuthenticatorIdentity();
-      let expectedVersion = currentPending.baseVersion ?? versionByScope.get(scope);
       if (expectedVersion === undefined) {
         const { data: current, error: readError } = await client
           .from(STORE_STATE_TABLE)
