@@ -26,9 +26,11 @@ window.addEventListener('vite:preloadError', event => {
 
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => {
-    navigator.serviceWorker.register('/sw.js').catch(error => {
-      console.error('Could not register the ALZINO app service worker:', error)
-    })
+    navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' })
+      .then(registration => registration.update())
+      .catch(error => {
+        console.error('Could not register the ALZINO app service worker:', error)
+      })
   })
 }
 

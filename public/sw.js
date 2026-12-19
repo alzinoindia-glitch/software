@@ -1,4 +1,6 @@
-const CACHE_NAME = 'alzino-app-shell-v1';
+// Bump this when the shell changes so installed clients retire the old shell
+// instead of continuing to reopen an outdated catalog bundle.
+const CACHE_NAME = 'alzino-app-shell-v2';
 const APP_SHELL = [
   '/',
   '/manifest.webmanifest',
