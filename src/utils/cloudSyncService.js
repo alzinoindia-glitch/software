@@ -1,12 +1,13 @@
 import { getSupabaseClient, isSupabaseConfigured } from './supabaseClient';
 import { getAuthenticatorIdentity } from './authenticatorSession';
-import { clearSsdIndexedDb, loadFromSsdIndexedDb } from './syncAndStorageEngine';
+import { clearSsdIndexedDb, loadFromSsdIndexedDb, saveToSsdIndexedDb } from './syncAndStorageEngine';
 import { clearAllProductImages, syncAllProductImagesToCloud, getPublishedProductImageUrls, getPublicProductImageUrlFromSignedUrl } from './productImageStore';
 import { getProductSellingPrice, isProductEligibleForStorefront } from './storefrontProductRules';
 import { sanitizePublicSpecifications } from './productSpecifications';
 import { resolveCloudSnapshot } from './cloudSyncSnapshot';
 import { prepareCloudOverwriteWithFallback } from './cloudRecovery';
 import { getCloudSyncMessage } from './cloudSyncMessages';
+import { countValidInventoryProducts, inventoryLastGoodKey, readLastGoodInventorySnapshot, saveLastGoodInventorySnapshot, shouldPreserveInventorySnapshot } from './inventorySnapshotSafety';
 
 const STORE_STATE_TABLE = 'store_state';
 
@@ -85,6 +86,25 @@ const preserveBeforeCloudOverwrite = async (key, localPayload, cloudPayload) => 
   return true;
 };
 const knownDomainsStorageKey = orgId => `ALZINO_ERP_CLOUD_DOMAINS_${orgId}`;
+
+const cacheGoodInventorySnapshot = (orgId, inventory) => {
+  if (!Array.isArray(inventory) || countValidInventoryProducts(inventory) === 0) return;
+  if (!saveLastGoodInventorySnapshot(inventory, localStorage, orgId)) return;
+  void saveToSsdIndexedDb(inventoryLastGoodKey(orgId), inventory);
+};
+
+const restoreLastGoodInventoryOnClient = async (orgId = getAuthenticatorIdentity()?.organizationId) => {
+  let inventory = readLastGoodInventorySnapshot(localStorage, orgId);
+  if (countValidInventoryProducts(inventory) === 0) {
+    inventory = await loadFromSsdIndexedDb(inventoryLastGoodKey(orgId));
+  }
+  if (countValidInventoryProducts(inventory) === 0) return false;
+  try { localStorage.setItem('ALZINO_ERP_INVENTORY', JSON.stringify(inventory)); } catch {}
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('alzino-cloud-inventory-preserved', { detail: { inventory } }));
+  }
+  return true;
+};
 
 const getKnownCloudDomains = orgId => {
   try {
@@ -344,27 +364,32 @@ export const syncPublishedCatalog = (inventory = []) => {
 
 const authRequired = () => ({ success: false, reason: 'Sign in with an authorized shop account to sync data.' });
 
-// An empty inventory snapshot can arrive briefly while the shop is loading or
-// reconnecting. Keep products already saved on this device and let the normal
-// sync effect restore them instead of rendering and syncing a false zero.
+// Empty or sharply truncated cloud snapshots can arrive during a failed
+// hydration. Keep the best saved copy and let the normal sync effect restore it.
 const keepLocalInventoryWhenCloudIsEmpty = async (orgId, cloudPayload, cloudVersion, localPayload, setter) => {
-  if (!Array.isArray(cloudPayload) || cloudPayload.length !== 0) return false;
+  if (!Array.isArray(cloudPayload)) return null;
   let savedInventory = Array.isArray(localPayload) ? localPayload : [];
-  if (savedInventory.length === 0 && orgId) {
+  const lastGoodInventory = readLastGoodInventorySnapshot(localStorage, orgId);
+  if (countValidInventoryProducts(lastGoodInventory) > countValidInventoryProducts(savedInventory)) {
+    savedInventory = lastGoodInventory;
+  }
+  if (countValidInventoryProducts(savedInventory) === 0 && orgId) {
     const recovery = await loadFromSsdIndexedDb(`ALZINO_ERP_ORG_RECOVERY_${String(orgId)}`);
     if (String(recovery?.organizationId) === String(orgId) && Array.isArray(recovery?.domains?.INVENTORY) && recovery.domains.INVENTORY.length > 0) {
       savedInventory = recovery.domains.INVENTORY;
     }
   }
-  if (savedInventory.length === 0) return false;
+  if (!shouldPreserveInventorySnapshot(savedInventory, cloudPayload)) return null;
+  if (countValidInventoryProducts(savedInventory) === 0) return null;
+  cacheGoodInventorySnapshot(orgId, savedInventory);
   const scope = scopeKey(orgId, 'INVENTORY');
   versionByScope.set(scope, Number(cloudVersion || 0));
   lastCloudPayloads.set(scope, serializePayload(cloudPayload));
   rememberCloudDomain(orgId, 'INVENTORY');
   setter?.(savedInventory);
   try { localStorage.setItem('ALZINO_ERP_INVENTORY', JSON.stringify(savedInventory)); } catch {}
-  console.warn('[CloudSync] Restored saved inventory because the cloud snapshot was empty.');
-  return true;
+  console.warn(`[CloudSync] Restored ${countValidInventoryProducts(savedInventory)} saved products because the incoming cloud inventory was empty or incomplete.`);
+  return savedInventory;
 };
 
 const applyCloudSnapshotOrRestorePending = async (orgId, key, cloudPayload, cloudVersion, setter) => {
@@ -376,13 +401,18 @@ const applyCloudSnapshotOrRestorePending = async (orgId, key, cloudPayload, clou
   } catch {
     clearPendingMarker(key);
   }
-  if (key === 'INVENTORY' && await keepLocalInventoryWhenCloudIsEmpty(orgId, cloudPayload, cloudVersion, localPayload, setter)) {
-    return localPayload;
+  if (key === 'INVENTORY') {
+    const preservedInventory = await keepLocalInventoryWhenCloudIsEmpty(orgId, cloudPayload, cloudVersion, localPayload, setter);
+    if (preservedInventory) return preservedInventory;
   }
   if (!marker || localPayload == null) {
-    if (!marker && localPayload != null && !await preserveBeforeCloudOverwrite(key, localPayload, cloudPayload)) return localPayload;
+    if (!marker && localPayload != null && !await preserveBeforeCloudOverwrite(key, localPayload, cloudPayload)) {
+      if (key === 'INVENTORY') cacheGoodInventorySnapshot(orgId, localPayload);
+      return localPayload;
+    }
     clearPendingMarker(key);
     setter?.(cloudPayload);
+    if (key === 'INVENTORY') cacheGoodInventorySnapshot(orgId, cloudPayload);
     return cloudPayload;
   }
 
@@ -396,6 +426,7 @@ const applyCloudSnapshotOrRestorePending = async (orgId, key, cloudPayload, clou
     }
     clearPendingMarker(key);
     setter?.(cloudPayload);
+    if (key === 'INVENTORY') cacheGoodInventorySnapshot(orgId, cloudPayload);
     return cloudPayload;
   }
 
@@ -409,6 +440,7 @@ const applyCloudSnapshotOrRestorePending = async (orgId, key, cloudPayload, clou
     setPendingMarker(key, cloudVersion);
     emitCloudSyncStatus(key, 'error', `Recovered an unsynced ${key} update. Retrying automatically.`);
     setter?.(localPayload);
+    if (key === 'INVENTORY') cacheGoodInventorySnapshot(orgId, localPayload);
     return localPayload;
   }
 
@@ -437,6 +469,7 @@ export const pushCollectionToCloud = (key, data) => {
   // queue it as a full replacement for the saved inventory domain.
   if (key === 'INVENTORY' && (!Array.isArray(cloudData) || cloudData.length === 0)) {
     console.warn('[CloudSync] Skipped an empty inventory write.');
+    void restoreLastGoodInventoryOnClient();
     return;
   }
   const serialized = serializePayload(cloudData);
@@ -506,8 +539,10 @@ export const pushCollectionToCloud = (key, data) => {
           console.warn(`[CloudSync] Skipped an incomplete inventory write (${nextCount} of ${previousCount} saved products).`);
           pendingCloudWrites.delete(key);
           clearPendingMarker(key);
+          void restoreLastGoodInventoryOnClient(orgId);
           return;
         }
+        cacheGoodInventorySnapshot(orgId, cloudData);
       }
       // Realtime pulls update React state too. Skip writing the same snapshot
       // back to Supabase so one update doesn't create an echo loop.

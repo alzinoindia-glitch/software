@@ -138,6 +138,8 @@ export const getStorageData = (key, fallback) => {
 };
 
 import { saveToSsdIndexedDb } from '../utils/syncAndStorageEngine';
+import { getAuthenticatorIdentity } from '../utils/authenticatorSession';
+import { countValidInventoryProducts, inventoryLastGoodKey, saveLastGoodInventorySnapshot } from '../utils/inventorySnapshotSafety';
 
 export const setStorageData = (key, data) => {
   try {
@@ -150,5 +152,11 @@ export const setStorageData = (key, data) => {
     saveToSsdIndexedDb(STORAGE_PREFIX + key, data);
   } catch (err) {
     console.debug("IndexedDB SSD persist notice:", err);
+  }
+  if (key === 'INVENTORY' && countValidInventoryProducts(data) > 0) {
+    const organizationId = getAuthenticatorIdentity()?.organizationId || null;
+    if (saveLastGoodInventorySnapshot(data, globalThis.localStorage, organizationId)) {
+      try { saveToSsdIndexedDb(inventoryLastGoodKey(organizationId), data); } catch {}
+    }
   }
 };
