@@ -1,6 +1,6 @@
 import { getSupabaseClient, isSupabaseConfigured } from './supabaseClient';
 import { getAuthenticatorIdentity } from './authenticatorSession';
-import { clearSsdIndexedDb } from './syncAndStorageEngine';
+import { clearSsdIndexedDb, loadFromSsdIndexedDb } from './syncAndStorageEngine';
 import { clearAllProductImages, syncAllProductImagesToCloud, getPublishedProductImageUrls, getPublicProductImageUrlFromSignedUrl } from './productImageStore';
 import { getProductSellingPrice, isProductEligibleForStorefront } from './storefrontProductRules';
 import { sanitizePublicSpecifications } from './productSpecifications';
@@ -331,6 +331,29 @@ export const syncPublishedCatalog = (inventory = []) => {
 
 const authRequired = () => ({ success: false, reason: 'Sign in with an authorized shop account to sync data.' });
 
+// An empty inventory snapshot can arrive briefly while the shop is loading or
+// reconnecting. Keep products already saved on this device and let the normal
+// sync effect restore them instead of rendering and syncing a false zero.
+const keepLocalInventoryWhenCloudIsEmpty = async (orgId, cloudPayload, cloudVersion, localPayload, setter) => {
+  if (!Array.isArray(cloudPayload) || cloudPayload.length !== 0) return false;
+  let savedInventory = Array.isArray(localPayload) ? localPayload : [];
+  if (savedInventory.length === 0 && orgId) {
+    const recovery = await loadFromSsdIndexedDb(`ALZINO_ERP_ORG_RECOVERY_${String(orgId)}`);
+    if (String(recovery?.organizationId) === String(orgId) && Array.isArray(recovery?.domains?.INVENTORY) && recovery.domains.INVENTORY.length > 0) {
+      savedInventory = recovery.domains.INVENTORY;
+    }
+  }
+  if (savedInventory.length === 0) return false;
+  const scope = scopeKey(orgId, 'INVENTORY');
+  versionByScope.set(scope, Number(cloudVersion || 0));
+  lastCloudPayloads.set(scope, serializePayload(cloudPayload));
+  rememberCloudDomain(orgId, 'INVENTORY');
+  setter?.(savedInventory);
+  try { localStorage.setItem('ALZINO_ERP_INVENTORY', JSON.stringify(savedInventory)); } catch {}
+  console.warn('[CloudSync] Restored saved inventory because the cloud snapshot was empty.');
+  return true;
+};
+
 const applyCloudSnapshotOrRestorePending = async (orgId, key, cloudPayload, cloudVersion, setter) => {
   let marker;
   let localPayload;
@@ -339,6 +362,9 @@ const applyCloudSnapshotOrRestorePending = async (orgId, key, cloudPayload, clou
     localPayload = JSON.parse(localStorage.getItem(`ALZINO_ERP_${key}`) || 'null');
   } catch {
     clearPendingMarker(key);
+  }
+  if (key === 'INVENTORY' && await keepLocalInventoryWhenCloudIsEmpty(orgId, cloudPayload, cloudVersion, localPayload, setter)) {
+    return localPayload;
   }
   if (!marker || localPayload == null) {
     if (!marker && localPayload != null && !await preserveBeforeCloudOverwrite(key, localPayload, cloudPayload)) return localPayload;
@@ -784,6 +810,7 @@ export const subscribeRealtimeSync = (setters = {}) => {
         if (payload.eventType === 'DELETE') {
           let localPayload = null;
           try { localPayload = JSON.parse(localStorage.getItem(`ALZINO_ERP_${key}`) || 'null'); } catch {}
+          if (key === 'INVENTORY' && await keepLocalInventoryWhenCloudIsEmpty(orgId, [], 0, localPayload, setters[key])) return;
           if (!await preserveBeforeCloudOverwrite(key, localPayload, [])) return;
           rememberCloudDomain(orgId, key);
           pendingCloudWrites.delete(key);
@@ -815,6 +842,11 @@ export const subscribeRealtimeSync = (setters = {}) => {
         }
         if (lastCloudPayloads.get(scope) === serialized) {
           return;
+        }
+        if (key === 'INVENTORY') {
+          let localPayload = null;
+          try { localPayload = JSON.parse(localStorage.getItem(`ALZINO_ERP_${key}`) || 'null'); } catch {}
+          if (await keepLocalInventoryWhenCloudIsEmpty(orgId, row.payload, incomingVersion, localPayload, setters[key])) return;
         }
         lastCloudPayloads.set(scope, serialized);
         setters[key](row.payload);
