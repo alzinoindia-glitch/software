@@ -679,6 +679,18 @@ export default function App() {
 
   // Listen for storage events across tabs/windows on the same device
   useEffect(() => {
+    const restoreInventory = event => {
+      const snapshot = event?.detail?.inventory;
+      if (Array.isArray(snapshot) && snapshot.some(product => product?.id && product?.name)) {
+        setInventory(snapshot);
+      }
+    };
+    window.addEventListener('alzino-cloud-inventory-preserved', restoreInventory);
+    return () => window.removeEventListener('alzino-cloud-inventory-preserved', restoreInventory);
+  }, []);
+
+  // Listen for storage events across tabs/windows on the same device
+  useEffect(() => {
     const handleStorageChange = (e) => {
       if (!e.key || !e.newValue) return;
       try {

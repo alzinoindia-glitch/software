@@ -59,6 +59,7 @@ import AlzinoLogo from './AlzinoLogo';
 import { getSupabaseClient, isSupabaseConfigured } from '../utils/supabaseClient';
 import { firstPositiveAmount, getProductSellingPrice, isFeaturePhoneProduct, isSmartphoneProduct, isProductEligibleForStorefront } from '../utils/storefrontProductRules';
 import { getAvailableCategories, isUsedMobileProduct, normalizeProductCategory } from '../utils/customTaxonomy';
+import { shouldPreserveInventorySnapshot } from '../utils/inventorySnapshotSafety';
 
 const PUBLIC_CATALOG_CACHE_KEY = 'ALZINO_PUBLIC_CATALOG_CACHE';
 
@@ -210,6 +211,16 @@ export default function CustomerStorefront({
         return;
       }
       const products = data || [];
+      const cachedProducts = readPublicCatalogCache();
+      // A successful empty/partial response can still be a transient catalog
+      // read failure. Keep the last good storefront copy instead of replacing
+      // it with zero products. A later complete response will refresh the cache.
+      if (shouldPreserveInventorySnapshot(cachedProducts, products)) {
+        console.warn(`[PublicCatalog] Kept ${cachedProducts.length} cached products because the incoming catalog was empty or incomplete.`);
+        setPublicCatalog(cachedProducts);
+        setCatalogLoadState('ready');
+        return;
+      }
       setPublicCatalog(products);
       setCatalogLoadState('ready');
       try { window.localStorage.setItem(PUBLIC_CATALOG_CACHE_KEY, JSON.stringify(products)); } catch {}
