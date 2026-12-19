@@ -231,10 +231,19 @@ export const purgeArchivedCloudRecords = async (archiveOrganizationId, archiveCu
 
 export const syncPublishedCatalog = (inventory = []) => {
   if (!isSupabaseConfigured()) return;
+  const snapshot = Array.isArray(inventory) ? inventory : [];
+  const validInventoryItems = snapshot.filter(item => item?.id && item?.name);
+  // Inventory can be temporarily empty while a device restores its cloud or
+  // recovery copy. Never let that transient state erase the public catalog.
+  // A full catalog can also arrive partially hydrated, so reject catastrophic
+  // shrinkage until a complete inventory snapshot is available.
+  if (validInventoryItems.length === 0) {
+    console.warn('[PublicCatalog] Skipped catalog sync because inventory is empty or unavailable.');
+    return;
+  }
   if (publicCatalogTimer) clearTimeout(publicCatalogTimer);
   // Inventory updates are immutable in the app; keep the existing array
   // reference instead of cloning every product and its nested IMEI/image data.
-  const snapshot = Array.isArray(inventory) ? inventory : [];
   const revision = ++publicCatalogRevision;
   publicCatalogTimer = setTimeout(async () => {
     try {
@@ -288,6 +297,10 @@ export const syncPublishedCatalog = (inventory = []) => {
         publishedCatalogSnapshots.set(organizationId, catalogSnapshot);
       }
       const { products: existingById, supportsProductDetails } = catalogSnapshot;
+      if (existingById.size >= 20 && products.length < existingById.size * 0.5) {
+        console.warn(`[PublicCatalog] Skipped catalog sync because the inventory snapshot unexpectedly dropped from ${existingById.size} products to ${products.length}.`);
+        return;
+      }
       const changedProducts = products.filter(product => {
         const current = existingById.get(String(product.id));
         if (!current) return true;
